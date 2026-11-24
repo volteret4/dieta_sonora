@@ -38,6 +38,10 @@ HEADERS      = {"Authorization": API_KEY}
 # En este orden: si un disco sale en varias, se queda el periodo más corto.
 PERIODS      = ("week", "month", "overall")
 
+TOP10_TIMEOUT  = int(os.getenv("TOP10_TIMEOUT", "90"))   # s por intento
+TOP10_INTENTOS = int(os.getenv("TOP10_INTENTOS", "4"))
+TOP10_ESPERA   = int(os.getenv("TOP10_ESPERA", "30"))    # s entre intentos
+
 
 
 # ── Orpheus API ───────────────────────────────────────────────────────────────
@@ -60,20 +64,31 @@ def obtener_keys() -> tuple[str | None, str | None]:
 def obtener_top_semana(limit: int) -> list[dict]:
     """Devuelve lista de {artist, album, groupId, cover, period} de los tops
     semanal, mensual y total (period = "week" | "month" | "overall")."""
-    try:
-        r = requests.get(BASE_URL, headers=HEADERS, params={
-            "action": "top10",
-            "type":   "week",
-            "limit":  limit,
-        }, timeout=15)
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:
-        print(f"❌ Error obteniendo top10: {e}")
-        return []
-
-    if data.get("status") != "success":
-        print(f"❌ API respondió error: {data.get('error')}")
+    # A la 1:00 Orpheus suele tener el top10 sin cachear y tarda más de 15 s
+    # en calcularlo (del 2026-11-12 al 11-18 falló casi todas las noches por
+    # "Read timed out"); después responde en <1 s. Se espera más y se
+    # reintenta, también si salta su rate limit.
+    error = ""
+    for intento in range(1, TOP10_INTENTOS + 1):
+        try:
+            r = requests.get(BASE_URL, headers=HEADERS, params={
+                "action": "top10",
+                "type":   "week",
+                "limit":  limit,
+            }, timeout=TOP10_TIMEOUT)
+            r.raise_for_status()
+            data = r.json()
+            if data.get("status") == "success":
+                break
+            error = f"API respondió error: {data.get('error')}"
+        except Exception as e:
+            error = f"Error obteniendo top10: {e}"
+        if intento < TOP10_INTENTOS:
+            print(f"⚠️  {error} (intento {intento}/{TOP10_INTENTOS}, "
+                  f"reintento en {TOP10_ESPERA} s)")
+            time.sleep(TOP10_ESPERA)
+    else:
+        print(f"❌ {error}")
         return []
 
     seen_groups: set = set()
