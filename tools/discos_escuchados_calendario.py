@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-Script para marcar discos escuchados basándose en scrobbles de Last.fm
+Script para marcar discos escuchados basándose en scrobbles (ListenBrainz o Last.fm)
+
+Desde el 1-12-2026 Last.fm exige cuenta Pro para user.getrecenttracks (error 33,
+403), así que primero se lee ListenBrainz (LB_USERNAME) y Last.fm queda de
+respaldo. El orden se cambia con SCROBBLES_FUENTES (por defecto
+"listenbrainz,lastfm"). Si ninguna fuente responde, sale con código 1.
 
 Marca como hechas las tareas «Artista - Disco» que ya has escuchado, en Radicale
 (tareas VTODO), en una lista de Google Tasks o en las dos: lo decide
@@ -36,22 +41,88 @@ import calendario  # noqa: E402  (después de cargar las variables)
 # ==================== CONFIGURACIÓN ====================
 LASTFM_API_KEY = os.getenv("LASTFM_API_KEY")
 LASTFM_USERNAME = os.getenv("LASTFM_USERNAME")
+# Usuario de ListenBrainz (el de music-fuzzy/config/jaangle/players/Pollo.json)
+LB_USERNAME = os.getenv("LB_USERNAME", "guevifrito")
+LB_TOKEN = os.getenv("LB_TOKEN")
+FUENTES = [f.strip().lower() for f in
+           os.getenv("SCROBBLES_FUENTES", "listenbrainz,lastfm").split(",") if f.strip()]
 # Las de cada destino (Radicale o Google) las pide calendario.py al abrirlo
-required_vars = {
-    'LASTFM_API_KEY': LASTFM_API_KEY,
-    'LASTFM_USERNAME': LASTFM_USERNAME,
-}
 
-missing_vars = [var for var, value in required_vars.items() if not value]
-if missing_vars:
-    print(f"✗ Error: Faltan variables de entorno: {', '.join(missing_vars)}")
-    print("  Verifica tu archivo .env")
-    sys.exit(1)
+
+class ErrorScrobbles(Exception):
+    """La fuente de scrobbles no ha respondido bien."""
 
 
 # ==================== FUNCIONES ====================
 
+def _start_timestamp(days):
+    """Hace X días a las 00:00 (hora local), en segundos Unix."""
+    start_date = datetime.now() - timedelta(days=days)
+    start_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(start_date.timestamp())
+
+
+def get_scrobbles_listenbrainz(days=1):
+    """
+    Álbumes escuchados desde hace X días según ListenBrainz.
+    Pagina hacia atrás con max_ts hasta pasar del inicio del período.
+    """
+    if not LB_USERNAME:
+        raise ErrorScrobbles("falta LB_USERNAME")
+    url = f"https://api.listenbrainz.org/1/user/{LB_USERNAME}/listens"
+    headers = {"Authorization": f"Token {LB_TOKEN}"} if LB_TOKEN else {}
+    min_ts = _start_timestamp(days)
+    albums = set()
+    params = {"count": 1000}  # de lo más reciente hacia atrás
+    for _ in range(50):  # tope de seguridad: 50 páginas de 1000 escuchas
+        try:
+            response = requests.get(url, params=params, headers=headers, timeout=30)
+            response.raise_for_status()
+            listens = response.json()["payload"]["listens"]
+        except Exception as e:
+            raise ErrorScrobbles(f"ListenBrainz ({LB_USERNAME}): {e}") from e
+        for listen in listens:
+            if listen.get("listened_at", 0) < min_ts:
+                continue
+            meta = listen.get("track_metadata") or {}
+            artist = meta.get("artist_name", "")
+            album = meta.get("release_name", "")
+            if artist and album:
+                albums.add((artist, album))
+        if not listens:
+            break
+        oldest = min(l["listened_at"] for l in listens)
+        if oldest < min_ts or len(listens) < params["count"]:
+            break
+        params = {"count": 1000, "max_ts": oldest}
+    return albums
+
+
 def get_scrobbles_since(days=1):
+    """
+    Álbumes escuchados desde hace X días, de la primera fuente de FUENTES
+    que responda. Si fallan todas, lanza ErrorScrobbles.
+    """
+    errores = []
+    for fuente in FUENTES:
+        funcion = {"listenbrainz": get_scrobbles_listenbrainz,
+                   "lastfm": get_scrobbles_lastfm}.get(fuente)
+        if not funcion:
+            errores.append(f"fuente desconocida: {fuente}")
+            continue
+        try:
+            albums = funcion(days)
+        except ErrorScrobbles as e:
+            print(f"  · {e}")
+            errores.append(str(e))
+            continue
+        period_text = f"los últimos {days} días" if days > 1 else "el último día"
+        print(f"✓ {fuente}: {len(albums)} álbumes únicos escuchados en {period_text}")
+        return list(albums)
+    raise ErrorScrobbles("; ".join(errores) or "no hay fuentes configuradas")
+
+
+def get_scrobbles_lastfm(days=1):
     """
     Obtiene los scrobbles desde hace X días desde Last.fm
     Retorna una lista de tuplas (artista, álbum)
@@ -59,12 +130,10 @@ def get_scrobbles_since(days=1):
     Args:
         days: Número de días hacia atrás para buscar scrobbles (por defecto 1)
     """
+    if not (LASTFM_API_KEY and LASTFM_USERNAME):
+        raise ErrorScrobbles("Last.fm: faltan LASTFM_API_KEY/LASTFM_USERNAME")
     url = 'http://ws.audioscrobbler.com/2.0/'
-
-    # Timestamp de inicio (hace X días a las 00:00)
-    start_date = datetime.now() - timedelta(days=days)
-    start_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
-    unix_timestamp = int(start_date.timestamp())
+    unix_timestamp = _start_timestamp(days)
 
     params = {
         'method': 'user.getrecenttracks',
@@ -76,9 +145,12 @@ def get_scrobbles_since(days=1):
     }
 
     try:
-        response = requests.get(url, params=params)
-        response.raise_for_status()
-        data = response.json()
+        response = requests.get(url, params=params, timeout=30)
+        data = response.json() if response.content else {}
+        if not response.ok or 'error' in data:
+            # No mostrar la URL: lleva la api_key
+            detalle = data.get('message') or f"HTTP {response.status_code}"
+            raise ErrorScrobbles(f"Last.fm: {detalle}")
 
         albums = set()  # Usamos set para evitar duplicados
 
@@ -101,13 +173,12 @@ def get_scrobbles_since(days=1):
                 if album and artist:
                     albums.add((artist, album))
 
-        period_text = f"últimos {days} días" if days > 1 else "hoy"
-        print(f"✓ Encontrados {len(albums)} álbumes únicos scrobbleados en los {period_text}")
-        return list(albums)
+        return albums
 
+    except ErrorScrobbles:
+        raise
     except Exception as e:
-        print(f"✗ Error al obtener scrobbles de Last.fm: {e}")
-        return []
+        raise ErrorScrobbles(f"Last.fm: {e}") from e
 
 
 def normalize_text(text):
@@ -183,7 +254,7 @@ def main():
     """
     # Parsear argumentos de línea de comandos
     parser = argparse.ArgumentParser(
-        description='Sincroniza scrobbles de Last.fm con tus tareas de discos (Radicale y/o Google Tasks)'
+        description='Sincroniza scrobbles (ListenBrainz/Last.fm) con tus tareas de discos (Radicale y/o Google Tasks)'
     )
     parser.add_argument(
         '--since',
@@ -203,17 +274,21 @@ def main():
     DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 
     print("=" * 60)
-    print(f"Sincronización Last.fm → tareas de discos - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"Sincronización scrobbles → tareas de discos - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     period_text = f"últimos {args.since} días" if args.since > 1 else "último día"
     print(f"Período: {period_text}")
     print("=" * 60)
 
     # 1. Obtener scrobbles
-    print(f"\n[1/4] Obteniendo scrobbles de Last.fm ({period_text})...")
-    scrobbled_albums = get_scrobbles_since(args.since)
+    print(f"\n[1/4] Obteniendo scrobbles ({', '.join(FUENTES)}; {period_text})...")
+    try:
+        scrobbled_albums = get_scrobbles_since(args.since)
+    except ErrorScrobbles as e:
+        print(f"✗ Error al obtener scrobbles: {e}")
+        sys.exit(1)
 
     if not scrobbled_albums:
-        print(f"\n✓ No hay scrobbles para procesar en los {period_text}")
+        print(f"\n✓ No hay scrobbles para procesar ({period_text})")
         return
 
     # Normalizar los álbumes scrobbleados usando la misma función que las tareas
