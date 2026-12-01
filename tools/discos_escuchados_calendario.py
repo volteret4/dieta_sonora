@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-Script para marcar discos escuchados basándose en scrobbles (ListenBrainz o Last.fm)
+Script para marcar discos escuchados basándose en scrobbles (ListenBrainz, Last.fm o Navidrome)
 
 Desde el 1-12-2026 Last.fm exige cuenta Pro para user.getrecenttracks (error 33,
 403), así que primero se lee ListenBrainz (LB_USERNAME) y Last.fm queda de
-respaldo. El orden se cambia con SCROBBLES_FUENTES (por defecto
-"listenbrainz,lastfm"). Si ninguna fuente responde, sale con código 1.
+respaldo. Desde el 1-12-2026 MetaBrainz también bloquea la IP de casa, así que
+el último respaldo es el historial de Navidrome (tabla scrobbles de su BD,
+NAVIDROME_DB). El orden se cambia con SCROBBLES_FUENTES (por defecto
+"listenbrainz,lastfm,navidrome"). Si ninguna fuente responde, sale con código 1.
 
 Marca como hechas las tareas «Artista - Disco» que ya has escuchado, en Radicale
 (tareas VTODO), en una lista de Google Tasks o en las dos: lo decide
@@ -19,6 +21,7 @@ Ejecutar diariamente con crontab para sincronizar automáticamente
 """
 
 import re
+import sqlite3
 import requests
 import sys
 import argparse
@@ -45,7 +48,12 @@ LASTFM_USERNAME = os.getenv("LASTFM_USERNAME")
 LB_USERNAME = os.getenv("LB_USERNAME", "guevifrito")
 LB_TOKEN = os.getenv("LB_TOKEN")
 FUENTES = [f.strip().lower() for f in
-           os.getenv("SCROBBLES_FUENTES", "listenbrainz,lastfm").split(",") if f.strip()]
+           os.getenv("SCROBBLES_FUENTES", "listenbrainz,lastfm,navidrome").split(",") if f.strip()]
+# Navidrome: BD (solo lectura) y usuarios a contar (vacío = todos)
+NAVIDROME_DB = os.getenv("NAVIDROME_DB",
+                         "/home/pepe/contenedores/musica/navidrome/data/navidrome.db")
+NAVIDROME_USUARIOS = [u.strip() for u in
+                      os.getenv("NAVIDROME_USUARIOS", "").split(",") if u.strip()]
 # Las de cada destino (Radicale o Google) las pide calendario.py al abrirlo
 
 
@@ -98,6 +106,33 @@ def get_scrobbles_listenbrainz(days=1):
     return albums
 
 
+def get_scrobbles_navidrome(days=1):
+    """
+    Álbumes escuchados desde hace X días según el historial de Navidrome
+    (tabla scrobbles, que guarda cada reproducción). Abre la BD en solo lectura.
+    """
+    if not os.path.exists(NAVIDROME_DB):
+        raise ErrorScrobbles(f"Navidrome: no existe {NAVIDROME_DB}")
+    sql = """SELECT COALESCE(NULLIF(m.album_artist, ''), m.artist), m.album
+             FROM scrobbles s
+             JOIN media_file m ON m.id = s.media_file_id
+             JOIN user u ON u.id = s.user_id
+             WHERE s.submission_time >= ?"""
+    params = [_start_timestamp(days)]
+    if NAVIDROME_USUARIOS:
+        sql += f" AND u.user_name IN ({','.join('?' * len(NAVIDROME_USUARIOS))})"
+        params += NAVIDROME_USUARIOS
+    try:
+        con = sqlite3.connect(f"file:{NAVIDROME_DB}?mode=ro", uri=True, timeout=30)
+        try:
+            filas = con.execute(sql, params).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        raise ErrorScrobbles(f"Navidrome: {e}") from e
+    return {(artist, album) for artist, album in filas if artist and album}
+
+
 def get_scrobbles_since(days=1):
     """
     Álbumes escuchados desde hace X días, de la primera fuente de FUENTES
@@ -106,16 +141,22 @@ def get_scrobbles_since(days=1):
     errores = []
     for fuente in FUENTES:
         funcion = {"listenbrainz": get_scrobbles_listenbrainz,
-                   "lastfm": get_scrobbles_lastfm}.get(fuente)
+                   "lastfm": get_scrobbles_lastfm,
+                   "navidrome": get_scrobbles_navidrome}.get(fuente)
         if not funcion:
             errores.append(f"fuente desconocida: {fuente}")
             continue
         try:
             albums = funcion(days)
         except ErrorScrobbles as e:
-            print(f"  · {e}")
             errores.append(str(e))
             continue
+        # Si ha respondido una de respaldo, los fallos anteriores solo se
+        # nombran: su detalle (SSLError…) haría que tg_run avisara con ⚠️
+        # cada hora. Si fallan todas, el detalle sale en la excepción.
+        caidas = FUENTES[:FUENTES.index(fuente)]
+        if caidas:
+            print(f"  · sin respuesta de {', '.join(caidas)}; se usa {fuente}")
         period_text = f"los últimos {days} días" if days > 1 else "el último día"
         print(f"✓ {fuente}: {len(albums)} álbumes únicos escuchados en {period_text}")
         return list(albums)
@@ -254,7 +295,7 @@ def main():
     """
     # Parsear argumentos de línea de comandos
     parser = argparse.ArgumentParser(
-        description='Sincroniza scrobbles (ListenBrainz/Last.fm) con tus tareas de discos (Radicale y/o Google Tasks)'
+        description='Sincroniza scrobbles (ListenBrainz/Last.fm/Navidrome) con tus tareas de discos (Radicale y/o Google Tasks)'
     )
     parser.add_argument(
         '--since',
