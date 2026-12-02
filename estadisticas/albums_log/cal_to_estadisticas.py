@@ -355,6 +355,20 @@ _mb_last_call: float = 0.0
 # lo compara antes/después de cada búsqueda para no cachear un resultado
 # vacío que solo se debe a que MusicBrainz no respondía.
 _mb_errors: int = 0
+# Cortes sueltos de musicbrainz.org son normales y no deben avisar (ofelia-avisos
+# manda ⚠️ si una línea contiene "error"). Pero si no responde a MB_CORTE
+# consultas seguidas (caída o bloqueo de IP), se deja de preguntar en esta
+# pasada: cada consulta fallida cuesta ~2,5 min de reintentos. Lo que no se
+# consulta no se cachea y se reintenta en la próxima ejecución.
+MB_CORTE = 3
+_mb_ok: int = 0              # consultas que respondieron
+_mb_fallos_seguidos: int = 0
+_mb_caido: bool = False
+_mb_omitidas: int = 0        # no consultadas por _mb_caido
+_mb_ultimo_fallo: str = ""
+# Solo se avisa si MusicBrainz no responde a nada en tantas ejecuciones
+# seguidas (contador en music_stats.db, tabla sync_estado).
+MB_EJECUCIONES_SIN_RESPUESTA_AVISO = 3
 _LUCENE_SPECIAL = re.compile(r'([\+\-\!\(\)\{\}\[\]\^"~\*\?:\\\/])')
 
 
@@ -362,8 +376,27 @@ def _mb_escape(s: str) -> str:
     return _LUCENE_SPECIAL.sub(r"\\\1", s)
 
 
+def _mb_fallo(detalle: str) -> None:
+    """Cuenta una consulta que no obtuvo respuesta (sin palabras de error en
+    la salida: un corte puntual no es un fallo del job)."""
+    global _mb_errors, _mb_fallos_seguidos, _mb_caido, _mb_ultimo_fallo
+    _mb_errors += 1
+    _mb_fallos_seguidos += 1
+    _mb_ultimo_fallo = detalle
+    print(f"\n    ↻ MB: sin respuesta ({detalle}); se reintenta en la próxima ejecución")
+    if _mb_fallos_seguidos >= MB_CORTE and not _mb_caido:
+        _mb_caido = True
+        print(f"    ↻ MB: {MB_CORTE} consultas seguidas sin respuesta; "
+              f"no se consulta más MusicBrainz en esta ejecución")
+
+
 def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
-    global _mb_last_call, _mb_session, _mb_errors
+    global _mb_last_call, _mb_session, _mb_errors, _mb_ok, _mb_fallos_seguidos, _mb_omitidas
+
+    if _mb_caido:
+        _mb_omitidas += 1
+        _mb_errors += 1   # para que main() no cachee el "no encontrado"
+        return None
 
     MAX_RETRIES = 5
     elapsed = time.time() - _mb_last_call
@@ -382,8 +415,17 @@ def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
             requests.exceptions.ChunkedEncodingError) as exc:
         _mb_last_call = time.time()
         if _attempt >= MAX_RETRIES:
-            print(f"\n    ⚠️  MB: error de red tras {MAX_RETRIES} reintentos ({exc.__class__.__name__})")
-            _mb_errors += 1
+            # Sin el nombre de la excepción: "SSLError" casa con el patrón
+            # de ofelia-avisos (\w*error\b) y haría saltar el ⚠️.
+            if isinstance(exc, requests.exceptions.SSLError):
+                motivo = "TLS cortado"
+            elif isinstance(exc, requests.exceptions.Timeout):
+                motivo = "tiempo agotado"
+            elif isinstance(exc, requests.exceptions.ChunkedEncodingError):
+                motivo = "respuesta cortada"
+            else:
+                motivo = "sin conexión"
+            _mb_fallo(f"{motivo} tras {MAX_RETRIES} reintentos")
             return None
         wait = 5 * (2 ** _attempt)
         print(f"\n    MB: reintento {_attempt+1}/{MAX_RETRIES} en {wait}s...", end="", flush=True)
@@ -405,8 +447,7 @@ def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
     if r.status_code in (429, 503):
         wait = max(int(r.headers.get("Retry-After", 10 * (2 ** _attempt))), 10)
         if _attempt >= MAX_RETRIES:
-            print(f"\n    ⚠️  MB: HTTP {r.status_code} persistente, se omite")
-            _mb_errors += 1
+            _mb_fallo(f"HTTP {r.status_code} tras {MAX_RETRIES} reintentos")
             return None
         print(f"\n    MB: rate-limit {r.status_code}, esperando {wait}s...", end="", flush=True)
         time.sleep(wait)
@@ -414,15 +455,34 @@ def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
     if r.status_code in (500, 502, 504):
         wait = 5 * (2 ** _attempt)
         if _attempt >= MAX_RETRIES:
-            print(f"\n    ⚠️  MB: HTTP {r.status_code} persistente, se omite")
-            _mb_errors += 1
+            _mb_fallo(f"HTTP {r.status_code} tras {MAX_RETRIES} reintentos")
             return None
-        print(f"\n    MB: error {r.status_code}, reintento {_attempt+1} en {wait}s...", end="", flush=True)
+        print(f"\n    MB: HTTP {r.status_code}, reintento {_attempt+1} en {wait}s...", end="", flush=True)
         time.sleep(wait)
         return mb_get(endpoint, params, _attempt=_attempt + 1)
 
     r.raise_for_status()
+    _mb_ok += 1
+    _mb_fallos_seguidos = 0
     return r.json()
+
+
+def _ejecuciones_sin_musicbrainz(conn: sqlite3.Connection) -> int:
+    """Ejecuciones seguidas en las que MusicBrainz no respondió a ninguna
+    consulta. Si en esta no se consultó nada, el contador no cambia."""
+    conn.execute("CREATE TABLE IF NOT EXISTS sync_estado (clave TEXT PRIMARY KEY, valor TEXT)")
+    row = conn.execute("SELECT valor FROM sync_estado WHERE clave='sin_mb'").fetchone()
+    try:
+        n = int(row[0]) if row else 0
+    except ValueError:
+        n = 0
+    if _mb_ok:
+        n = 0
+    elif _mb_errors:
+        n += 1
+    conn.execute("INSERT OR REPLACE INTO sync_estado VALUES ('sin_mb', ?)", (str(n),))
+    conn.commit()
+    return n
 
 
 def _pick_best_release(releases: list[dict], artist: str) -> Optional[dict]:
@@ -1011,6 +1071,18 @@ def main():
     print(f"   Fechas de escucha nuevas:  {stats['listened_updated']}")
     print(f"   Ya completados:            {stats['already_ok']}")
     print(f"   Sin escucha en Last.fm:    {stats['no_listen']}")
+    if _mb_errors:
+        print(f"   MusicBrainz sin respuesta: {_mb_errors - _mb_omitidas} consultas, "
+              f"{_mb_omitidas} sin hacer (se reintentan)")
+
+    # Solo se avisa si MusicBrainz lleva varias ejecuciones sin responder a
+    # nada (caída larga o bloqueo de IP): esta línea sí casa con el patrón de
+    # ofelia-avisos (⚠️). Se sale con 0 para que main.sh exporte data.json.
+    if not args.dry_run:
+        sin_mb = _ejecuciones_sin_musicbrainz(music_conn)
+        if sin_mb >= MB_EJECUCIONES_SIN_RESPUESTA_AVISO:
+            print(f"\n⚠️  MusicBrainz: error de red, no ha respondido a ninguna consulta en "
+                  f"{sin_mb} ejecuciones seguidas (último fallo: {_mb_ultimo_fallo})")
 
     if lastfm_conn:
         lastfm_conn.close()
