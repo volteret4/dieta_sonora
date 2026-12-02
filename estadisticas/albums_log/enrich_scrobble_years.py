@@ -24,6 +24,7 @@ Uso:
 import argparse
 import os
 import sqlite3
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -40,6 +41,31 @@ DB_PATH = os.getenv("MUSIC_DB", os.path.join(_HERE, "music_stats.db"))
 
 MUSICBRAINZ_UA = "MusicCalendarExtractor/1.0 (your@email.com)"
 MB_RATE_LIMIT = 1.1  # seconds between MusicBrainz requests -- mismo límite que extraer_estadisticas.py
+# Cortes sueltos de musicbrainz.org (SSL EOF, timeouts, 503) son normales:
+# se reintenta unas veces con espera creciente antes de rendirse.
+MB_REINTENTOS = 3
+MB_ESPERA_REINTENTO = 5  # s; se multiplica por el número de intento
+# Si tras los reintentos siguen fallando unos pocos álbumes, no es un
+# error (se reintentan mañana) y la salida no debe parecerlo, o
+# ofelia-avisos manda un ⚠️. Solo se avisa si falla una parte grande.
+FALLOS_RED_MIN_AVISO = 5
+FALLOS_RED_PROPORCION_AVISO = 0.5
+# ...o si MusicBrainz no responde a nada varios días seguidos (con pocos
+# pendientes la regla anterior no saltaría nunca). Se cuenta en
+# music_stats.db (tabla scrobble_years_estado), que es lo que persiste.
+DIAS_SIN_MB_AVISO = 3
+
+
+class FalloTransitorio(Exception):
+    """Fallo de red o de servidor (5xx/429) que tiene sentido reintentar."""
+
+
+def _es_transitorio(e: Exception) -> bool:
+    if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+        return True  # incluye SSLError
+    if isinstance(e, requests.HTTPError) and e.response is not None:
+        return e.response.status_code == 429 or e.response.status_code >= 500
+    return False
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scrobble_album_years (
@@ -72,13 +98,22 @@ def get_release_year_from_musicbrainz(artist: str, album: str) -> Optional[int]:
     "MusicBrainz no tiene el dato" (ver main(): solo se cachea
     release_year=None cuando la consulta respondió pero sin resultado
     usable, nunca cuando falló la petición)."""
-    time.sleep(MB_RATE_LIMIT)
-    r = requests.get(
-        "https://musicbrainz.org/ws/2/release-group",
-        params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 1},
-        headers={"User-Agent": MUSICBRAINZ_UA}, timeout=15,
-    )
-    r.raise_for_status()
+    for intento in range(1, MB_REINTENTOS + 1):
+        time.sleep(MB_RATE_LIMIT)
+        try:
+            r = requests.get(
+                "https://musicbrainz.org/ws/2/release-group",
+                params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 1},
+                headers={"User-Agent": MUSICBRAINZ_UA}, timeout=15,
+            )
+            r.raise_for_status()
+            break
+        except Exception as e:
+            if not _es_transitorio(e):
+                raise
+            if intento == MB_REINTENTOS:
+                raise FalloTransitorio(f"{type(e).__name__}: {e}") from e
+            time.sleep(MB_ESPERA_REINTENTO * intento)
     rgs = r.json().get("release-groups", [])
     if not rgs:
         return None
@@ -86,6 +121,21 @@ def get_release_year_from_musicbrainz(artist: str, album: str) -> Optional[int]:
     if not date_str or len(date_str) < 4:
         return None
     return int(date_str[:4])
+
+
+def _dias_sin_musicbrainz(conn: sqlite3.Connection, todo_fallo: bool) -> int:
+    """Ejecuciones seguidas en las que no respondió ninguna consulta
+    (0 si en esta alguna respondió o no había nada que consultar)."""
+    conn.execute("CREATE TABLE IF NOT EXISTS scrobble_years_estado (clave TEXT PRIMARY KEY, valor TEXT)")
+    row = conn.execute("SELECT valor FROM scrobble_years_estado WHERE clave='sin_mb'").fetchone()
+    try:
+        previos = int(row[0]) if row else 0
+    except ValueError:
+        previos = 0
+    n = previos + 1 if todo_fallo else 0
+    conn.execute("INSERT OR REPLACE INTO scrobble_years_estado VALUES ('sin_mb', ?)", (str(n),))
+    conn.commit()
+    return n
 
 
 def popular_scrobbled_albums(lastfm_conn: sqlite3.Connection) -> list[tuple[int, str, str, int]]:
@@ -130,16 +180,22 @@ def main():
           f"{len(pending)} pendientes -- procesando hasta {args.limit}")
 
     todo = pending[: args.limit]
-    found, not_found, errors = 0, 0, 0
+    found, not_found, errors, hard_errors = 0, 0, 0, 0
+    transitorios = []  # (artist, album, detalle) -- se imprimen al final
     for i, (album_id, artist, album, n) in enumerate(todo, 1):
+        # En ambos casos no se cachea nada -- se reintenta en la próxima
+        # ejecución (a diferencia de "MusicBrainz respondió pero sin dato
+        # usable", que sí se cachea como release_year=NULL más abajo).
         try:
             year = get_release_year_from_musicbrainz(artist, album)
-        except Exception as e:
-            # No se cachea nada -- se reintenta en la próxima ejecución
-            # (a diferencia de "MusicBrainz respondió pero sin dato usable",
-            # que sí se cachea como release_year=NULL más abajo).
-            print(f"  ⚠ error de red para {artist} — {album}: {e}")
+        except FalloTransitorio as e:
+            transitorios.append((artist, album, str(e)))
             errors += 1
+            continue
+        except Exception as e:
+            print(f"  ⚠ error para {artist} — {album}: {type(e).__name__}: {e}")
+            errors += 1
+            hard_errors += 1
             continue
 
         music_conn.execute(
@@ -156,10 +212,30 @@ def main():
         if i % 50 == 0:
             print(f"  … {i}/{len(todo)}")
 
-    print(f"✅ {found} con año, {not_found} sin año, {errors} errores de red (se reintentan) -- "
+    # Con muchos fallos (MusicBrainz caído, sin red...) sí hay que enterarse:
+    # se imprime el detalle tal cual y sale con código 1 para que avise.
+    dias_sin_mb = _dias_sin_musicbrainz(music_conn, bool(todo) and len(transitorios) == len(todo))
+    caida = ((len(transitorios) >= FALLOS_RED_MIN_AVISO
+              and len(transitorios) >= FALLOS_RED_PROPORCION_AVISO * len(todo))
+             or dias_sin_mb >= DIAS_SIN_MB_AVISO)
+    if dias_sin_mb >= DIAS_SIN_MB_AVISO:
+        print(f"  ⚠ error de red: MusicBrainz no ha respondido a ninguna consulta en "
+              f"{dias_sin_mb} ejecuciones seguidas")
+    for artist, album, detalle in transitorios:
+        if caida:
+            print(f"  ⚠ error de red para {artist} — {album}: {detalle}")
+        else:
+            # Sin "error"/"SSLError"... en la línea: no es un fallo, solo
+            # un corte puntual que se reintenta mañana.
+            print(f"  ↻ sin respuesta de MusicBrainz tras {MB_REINTENTOS} intentos para "
+                  f"{artist} — {album} (se reintenta mañana)")
+
+    print(f"✅ {found} con año, {not_found} sin año, {errors} sin respuesta (se reintentan) -- "
           f"{len(pending) - len(todo)} quedan para la próxima ejecución")
     lastfm_conn.close()
     music_conn.close()
+    if caida or hard_errors:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
