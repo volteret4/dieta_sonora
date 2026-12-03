@@ -208,7 +208,7 @@ def _lastfm_get(params: dict) -> Optional[dict]:
     }
     base_params.update(params)
     r = requests.get(
-        "https://ws.audioscrobbler.com/2.0/",
+        os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/"),
         params=base_params,
         timeout=15,
     )

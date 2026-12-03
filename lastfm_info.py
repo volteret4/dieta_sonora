@@ -22,7 +22,7 @@ import time
 
 import requests
 
-LASTFM_URL = "https://ws.audioscrobbler.com/2.0/"
+LASTFM_URL = os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/")
 
 MUSICBRAINZ_URL = "https://musicbrainz.org/ws/2"
 

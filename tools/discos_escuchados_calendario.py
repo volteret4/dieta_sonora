@@ -173,7 +173,7 @@ def get_scrobbles_lastfm(days=1):
     """
     if not (LASTFM_API_KEY and LASTFM_USERNAME):
         raise ErrorScrobbles("Last.fm: faltan LASTFM_API_KEY/LASTFM_USERNAME")
-    url = 'http://ws.audioscrobbler.com/2.0/'
+    url = os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/")
     unix_timestamp = _start_timestamp(days)
 
     params = {

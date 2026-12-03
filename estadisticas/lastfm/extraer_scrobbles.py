@@ -49,7 +49,7 @@ LASTFM_USERNAME = os.getenv("LASTFM_USERNAME", "")
 LB_USERNAME     = os.getenv("LB_USERNAME", "")
 LB_TOKEN        = os.getenv("LB_TOKEN", "")   # opcional
 
-LASTFM_BASE  = "https://ws.audioscrobbler.com/2.0/"
+LASTFM_BASE  = os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/")
 LB_BASE      = "https://api.listenbrainz.org/1/"
 MB_BASE      = "https://musicbrainz.org/ws/2/"
 MB_UA        = "ScrobbleExtractor/1.0 (your@email.com)"
