@@ -6,6 +6,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+# main.sh (lo lanza Ofelia con el usuario 1000 de docker-compose) copia ahí
+# resumen_flacs.html; si es de root, «cp: Permission denied» y el job falla.
+RUN touch index.html && chown 1000:1000 index.html
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
