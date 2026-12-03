@@ -22,12 +22,33 @@ HEADERS = {
     "Authorization": API_KEY
 }
 
+# Orpheus limita las peticiones a su API y responde 429 un rato si se pasa.
+# top_semana.py la usa justo antes en main.sh, y del 2026-11-20 al 12-03 la
+# primera llamada de aquí (action=index) daba 429 todas las noches, así que
+# no se buscaba nada. Se espera y se reintenta antes de rendirse.
+ORPHEUS_429_INTENTOS = int(os.getenv("ORPHEUS_429_INTENTOS", "4"))
+ORPHEUS_429_ESPERA = int(os.getenv("ORPHEUS_429_ESPERA", "30"))  # s, sin Retry-After
+
+
+def orpheus_get(params, timeout=10):
+    """GET a la API de Orpheus, reintentando si responde 429."""
+    for intento in range(1, ORPHEUS_429_INTENTOS + 1):
+        r = requests.get(BASE_URL, headers=HEADERS, params=params, timeout=timeout)
+        if r.status_code != 429 or intento == ORPHEUS_429_INTENTOS:
+            return r
+        try:
+            espera = int(r.headers.get("Retry-After", ""))
+        except ValueError:
+            espera = ORPHEUS_429_ESPERA * intento
+        print(f" ⏳ Orpheus 429 (límite de peticiones), reintento {intento}/{ORPHEUS_429_INTENTOS - 1} en {espera} s")
+        time.sleep(espera)
+
 
 
 
 def obtener_keys():
     try:
-        r = requests.get(BASE_URL, headers=HEADERS, params={"action": "index"}, timeout=10)
+        r = orpheus_get({"action": "index"})
         if r.status_code != 200:
             print(f" Error {r.status_code}: Credenciales inválidas o baneo temporal.")
             return None, None
@@ -43,9 +64,9 @@ def obtener_keys():
 def buscar_album(artista, album, authkey, passkey):
     resultado_album = {"artist": artista, "album": album, "groups": []}
     try:
-        r = requests.get(BASE_URL, headers=HEADERS, params={
+        r = orpheus_get({
             "action": "browse", "artistname": artista, "groupname": album
-        }, timeout=10)
+        })
         data = r.json()
     except:
         return resultado_album
@@ -58,9 +79,9 @@ def buscar_album(artista, album, authkey, passkey):
         time.sleep(1.5) # Rate limit preventivo
 
         try:
-            r2 = requests.get(BASE_URL, headers=HEADERS, params={
+            r2 = orpheus_get({
                 "action": "torrentgroup", "id": group_id
-            }, timeout=10)
+            })
             data2 = r2.json()
             response_data = data2.get("response")
             if not isinstance(response_data, dict): continue
