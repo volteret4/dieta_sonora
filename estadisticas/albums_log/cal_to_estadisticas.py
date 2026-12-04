@@ -955,7 +955,7 @@ def main():
     lastfm_conn: Optional[sqlite3.Connection] = None
     if os.path.exists(LASTFM_DB):
         # Solo lectura: lastfm_data se monta :ro en este servicio (lo rellena
-        # lastfm-scrobbles a diario). mode=ro no basta -- la DB suele estar en
+        # scrobbles a diario). mode=ro no basta -- la DB suele estar en
         # journal_mode=WAL (la pone el escritor), y hasta un lector necesita
         # abrir/crear el -shm junto a la DB para eso, lo que revienta con
         # "unable to open database file" en un volumen de solo lectura.

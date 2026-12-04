@@ -20,10 +20,10 @@ BASE_DIR = Path(__file__).parent
 app = Flask(__name__)
 
 # Mismo comando que ya lanza Ofelia vía docker exec (ofelia.job-exec.
-# lastfm-scrobbles-daily en docker-compose.yml) -- duplicado a propósito,
+# scrobbles-daily en docker-compose.yml) -- duplicado a propósito,
 # el contenedor no puede leer esas labels en runtime.
 JOBS = [
-    {"id": "lastfm-scrobbles-daily", "label": "Extraer scrobbles (Last.fm + ListenBrainz)",
+    {"id": "scrobbles-daily", "label": "Extraer scrobbles (Last.fm + ListenBrainz)",
      "cmd": ["python3", "extraer_scrobbles.py"], "timeout": 1800},
 ]
 

@@ -1,13 +1,13 @@
 # dieta_sonora
 
-Parte de [REPEAT-ONE](https://github.com/volteret4/repeat-one-web). Dos herramientas sobre los
+Parte de [tumtumpa](https://github.com/volteret4/tumtumpa-web). Dos herramientas sobre los
 discos nuevos de los artistas que sigues:
 
 - **Lanzamientos**: una web con los discos pendientes de conseguir (desde tu calendario CalDAV),
   con reproductores de YouTube y Bandcamp, descarga por qBittorrent y aviso a Airsonic/Navidrome.
 - **Estadísticas**: cuánto tarda cada disco desde que sale hasta que lo consigues y lo escuchas.
 
-Hay una [versión pública para el navegador](https://volteret4.github.io/repeat-one-web/dieta-sonora/)
+Hay una [versión pública para el navegador](https://volteret4.github.io/tumtumpa-web/dieta-sonora/)
 que trae los discos de tu cuenta de Muspy.
 
 ## Cómo funciona
@@ -20,14 +20,14 @@ calendario desde Muspy y marcan lo escuchado desde Last.fm.
 
 ## Instalación
 
-Con el instalador de REPEAT-ONE (módulo `dieta_sonora`), o a mano:
+Con el instalador de tumtumpa (módulo `dieta_sonora`), o a mano:
 
 ```bash
 cp .env.example .env
 ```
 
 Rellena `.env` (o usa el panel ⚙ de la web) y levanta el servicio con el `docker-compose.yml`
-de REPEAT-ONE. Las rutas de tu NAS se montan como volúmenes en `/music/...`; ningún valor de
+de tumtumpa. Las rutas de tu NAS se montan como volúmenes en `/music/...`; ningún valor de
 este repo apunta a una instalación concreta.
 
 Tarea diaria: `docker exec dieta-sonora bash main.sh`.
@@ -84,7 +84,7 @@ Los datos que genera (bases, cachés) se quedan en esta misma carpeta, fuera de 
 
 ## Actualizaciones automáticas
 
-El `docker-compose.yml` trae su propia [Ofelia](https://github.com/mcuadros/ofelia), que lanza dentro del contenedor los mismos trabajos y a las mismas horas que en REPEAT-ONE (formato con segundos: `seg min hora día mes día-semana`, hora de `TZ`, por defecto Europe/Madrid):
+El `docker-compose.yml` trae su propia [Ofelia](https://github.com/mcuadros/ofelia), que lanza dentro del contenedor los mismos trabajos y a las mismas horas que en tumtumpa (formato con segundos: `seg min hora día mes día-semana`, hora de `TZ`, por defecto Europe/Madrid):
 
 | Trabajo | Cuándo | Qué lanza |
 |---|---|---|
@@ -95,4 +95,4 @@ El `docker-compose.yml` trae su propia [Ofelia](https://github.com/mcuadros/ofel
 
 Para cambiar una hora, edita su etiqueta `ofelia.job-exec.<trabajo>.schedule` en `docker-compose.yml` y vuelve a hacer `docker compose up -d`. Para lanzarlo a mano: `docker compose exec <servicio> <orden>`. Para no tener actualizaciones automáticas: `docker compose stop ofelia`.
 
-Esta Ofelia solo ve los contenedores de este repo (etiqueta `repeat-one.ofelia`), así que puedes tener varios módulos instalados por separado sin que se pisen. Necesita el socket de Docker en solo lectura.
+Esta Ofelia solo ve los contenedores de este repo (etiqueta `tumtumpa.ofelia`), así que puedes tener varios módulos instalados por separado sin que se pisen. Necesita el socket de Docker en solo lectura.
