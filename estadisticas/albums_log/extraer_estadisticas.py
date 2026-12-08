@@ -194,6 +194,51 @@ def _is_blacklisted(genre: Optional[str]) -> bool:
     return genre.lower().strip() in GENRE_BLACKLIST
 
 
+# Fallos de red esperables (MusicBrainz devuelve 503 o corta la conexión
+# cuando va cargado; el proxy de Last.fm a veces tarda más de 15 s). Se
+# reintentan y, si siguen, se cuentan en _red_fallos y se describen sin
+# copiar el texto de la excepción: ofelia-avisos marca ⚠️ cualquier línea
+# con «error», y estos fallos por álbum no lo son (el álbum se queda sin
+# género y se reintenta la semana siguiente). Al final, si TODAS las
+# búsquedas de un servicio fallaron, sí se imprime un ERROR.
+_RED_REINTENTOS = 2          # reintentos tras el primer intento
+_RED_ESPERA = 5.0            # segundos antes de cada reintento (x intento)
+_red_fallos = {"MusicBrainz": 0, "Last.fm": 0}
+_red_consultas = {"MusicBrainz": 0, "Last.fm": 0}
+
+
+def _fallo_red(e: Exception) -> Optional[str]:
+    """Descripción corta (sin la palabra «error») si `e` es un fallo de red
+    pasajero; None si es otra cosa, que sí debe verse tal cual."""
+    if isinstance(e, requests.exceptions.Timeout):
+        return "sin respuesta (timeout)"
+    if isinstance(e, requests.exceptions.ConnectionError):
+        return "conexión cortada"
+    if isinstance(e, requests.exceptions.HTTPError) and e.response is not None \
+            and (e.response.status_code >= 500 or e.response.status_code == 429):
+        return f"HTTP {e.response.status_code}"
+    return None
+
+
+def _get_con_reintentos(servicio: str, url: str, solo_5xx: bool = False,
+                        **kwargs) -> requests.Response:
+    """requests.get + raise_for_status, reintentando los fallos de red
+    pasajeros. Si se agotan los reintentos, relanza la última excepción.
+    Con solo_5xx, los 4xx se devuelven sin lanzar (Last.fm manda el motivo
+    en el JSON)."""
+    _red_consultas[servicio] += 1
+    for intento in range(_RED_REINTENTOS + 1):
+        try:
+            r = requests.get(url, **kwargs)
+            if not solo_5xx or r.status_code >= 500 or r.status_code == 429:
+                r.raise_for_status()
+            return r
+        except requests.exceptions.RequestException as e:
+            if _fallo_red(e) is None or intento == _RED_REINTENTOS:
+                raise
+            time.sleep(_RED_ESPERA * (intento + 1))
+
+
 def _lastfm_get(params: dict) -> Optional[dict]:
     """
     Make a Last.fm API request.
@@ -207,8 +252,10 @@ def _lastfm_get(params: dict) -> Optional[dict]:
         "autocorrect": "1",   # string "1", not int, to be safe
     }
     base_params.update(params)
-    r = requests.get(
-        os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/"),
+    r = _get_con_reintentos(
+        "Last.fm",
+        solo_5xx=True,
+        url=os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/"),
         params=base_params,
         timeout=15,
     )
@@ -223,7 +270,12 @@ def _lastfm_get(params: dict) -> Optional[dict]:
     if "error" in data:
         code = data.get("error")
         msg  = data.get("message", "")
-        print(f"    ⚠ Last.fm API error {code}: {msg}")
+        if code == 6:
+            # 6 = «Album/Artist not found»: no es un fallo, solo que Last.fm
+            # no conoce ese álbum o artista.
+            print(f"    · Last.fm no lo conoce: {msg}")
+        else:
+            print(f"    ⚠ Last.fm API error {code}: {msg}")
         return None
     return data
 
@@ -301,7 +353,12 @@ def _get_genre_lastfm(artist: str, album: str) -> Optional[str]:
                     return name.strip().title()
 
     except Exception as e:
-        print(f"    ⚠ Last.fm error for {artist} / {album}: {e}")
+        motivo = _fallo_red(e)
+        if motivo:
+            _red_fallos["Last.fm"] += 1
+            print(f"    ⚠ Last.fm {motivo} para {artist} / {album}")
+        else:
+            print(f"    ⚠ Last.fm error for {artist} / {album}: {e}")
 
     return None
 
@@ -321,23 +378,23 @@ def get_genre_from_musicbrainz(artist: str, album: str) -> Optional[str]:
     genre = None
     try:
         headers = {"User-Agent": MUSICBRAINZ_UA}
-        r = requests.get(
+        r = _get_con_reintentos(
+            "MusicBrainz",
             "https://musicbrainz.org/ws/2/release-group",
             params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 5},
             headers=headers, timeout=15,
         )
-        r.raise_for_status()
         rgs = r.json().get("release-groups", [])
 
         if rgs:
             rg_id = rgs[0].get("id")
             time.sleep(MB_RATE_LIMIT)
-            r2 = requests.get(
+            r2 = _get_con_reintentos(
+                "MusicBrainz",
                 f"https://musicbrainz.org/ws/2/release-group/{rg_id}",
                 params={"inc": "tags", "fmt": "json"},
                 headers=headers, timeout=15,
             )
-            r2.raise_for_status()
             rg_data = r2.json()
 
             tags = rg_data.get("tags", [])
@@ -357,7 +414,12 @@ def get_genre_from_musicbrainz(artist: str, album: str) -> Optional[str]:
                     genre = ptype.title()
 
     except Exception as e:
-        print(f"  ⚠ MusicBrainz error for {artist} / {album}: {e}")
+        motivo = _fallo_red(e)
+        if motivo:
+            _red_fallos["MusicBrainz"] += 1
+            print(f"  ⚠ MusicBrainz {motivo} para {artist} / {album}")
+        else:
+            print(f"  ⚠ MusicBrainz error for {artist} / {album}: {e}")
 
     # Fallback to Last.fm if MB gave nothing useful
     if not genre:
@@ -586,6 +648,16 @@ def main():
         stats["found"] += 1
 
     print(f"  Con género: {stats['found']}  |  Sin género: {stats['not_found']}")
+    for servicio in ("MusicBrainz", "Last.fm"):
+        fallos, total = _red_fallos[servicio], _red_consultas[servicio]
+        if not fallos:
+            continue
+        print(f"  {servicio}: {fallos} búsqueda(s) sin respuesta tras reintentar "
+              f"(de {total} consultas); se reintentan la próxima semana")
+        # Si fallaron todas (y no son un par sueltas), el servicio está caído
+        # o inaccesible: eso sí debe avisar.
+        if fallos >= 3 and fallos >= total:
+            print(f"  ERROR: {servicio} no respondió en ninguna búsqueda")
 
     # JSON export for dashboard
     print(f"\n📤 Exporting {JSON_PATH}...")
