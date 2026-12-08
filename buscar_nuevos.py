@@ -6,6 +6,7 @@ import os
 from datetime import datetime
 from tools.sops_env import load_sops_env
 from ya_lo_tengo import qb_torrent_names, ya_lo_tengo
+from orpheus_api import orpheus_get
 
 try:
     load_sops_env()
@@ -22,28 +23,7 @@ HEADERS = {
     "Authorization": API_KEY
 }
 
-# Orpheus limita las peticiones a su API y responde 429 un rato si se pasa.
-# top_semana.py la usa justo antes en main.sh, y del 2026-11-20 al 12-03 la
-# primera llamada de aquí (action=index) daba 429 todas las noches, así que
-# no se buscaba nada. Se espera y se reintenta antes de rendirse.
-ORPHEUS_429_INTENTOS = int(os.getenv("ORPHEUS_429_INTENTOS", "4"))
-ORPHEUS_429_ESPERA = int(os.getenv("ORPHEUS_429_ESPERA", "30"))  # s, sin Retry-After
-
-
-def orpheus_get(params, timeout=10):
-    """GET a la API de Orpheus, reintentando si responde 429."""
-    for intento in range(1, ORPHEUS_429_INTENTOS + 1):
-        r = requests.get(BASE_URL, headers=HEADERS, params=params, timeout=timeout)
-        if r.status_code != 429 or intento == ORPHEUS_429_INTENTOS:
-            return r
-        try:
-            espera = int(r.headers.get("Retry-After", ""))
-        except ValueError:
-            espera = ORPHEUS_429_ESPERA * intento
-        print(f" ⏳ Orpheus 429 (límite de peticiones), reintento {intento}/{ORPHEUS_429_INTENTOS - 1} en {espera} s")
-        time.sleep(espera)
-
-
+# Las llamadas a Orpheus reintentan los 429: ver orpheus_api.py.
 
 
 def obtener_keys():
