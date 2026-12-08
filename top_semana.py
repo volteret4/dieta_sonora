@@ -26,6 +26,7 @@ except FileNotFoundError:
     pass
 
 from ya_lo_tengo import qb_torrent_names, ya_lo_tengo
+from orpheus_api import orpheus_get
 
 API_KEY      = os.getenv("ORPHEUS_APIKEY")
 BASE_URL     = "https://orpheus.network/ajax.php"
@@ -48,8 +49,7 @@ TOP10_ESPERA   = int(os.getenv("TOP10_ESPERA", "30"))    # s entre intentos
 
 def obtener_keys() -> tuple[str | None, str | None]:
     try:
-        r = requests.get(BASE_URL, headers=HEADERS,
-                         params={"action": "index"}, timeout=10)
+        r = orpheus_get({"action": "index"})
         r.raise_for_status()
         data = r.json()
         if data.get("status") != "success":
@@ -71,7 +71,7 @@ def obtener_top_semana(limit: int) -> list[dict]:
     error = ""
     for intento in range(1, TOP10_INTENTOS + 1):
         try:
-            r = requests.get(BASE_URL, headers=HEADERS, params={
+            r = orpheus_get({
                 "action": "top10",
                 "type":   "week",
                 "limit":  limit,
@@ -116,10 +116,10 @@ def obtener_top_semana(limit: int) -> list[dict]:
 def buscar_grupo(group_id: int, authkey: str, passkey: str) -> dict | None:
     """Obtiene datos completos de un grupo (torrents FLAC) por groupId."""
     try:
-        r = requests.get(BASE_URL, headers=HEADERS, params={
+        r = orpheus_get({
             "action": "torrentgroup",
             "id":     group_id,
-        }, timeout=10)
+        })
         r.raise_for_status()
         data = r.json()
         response = data.get("response")
