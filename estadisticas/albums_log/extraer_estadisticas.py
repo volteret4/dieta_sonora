@@ -3,7 +3,7 @@
 Genre Enricher
 Reads albums already synced into music_stats.db by cal_to_estadisticas.py
 (release_date/listened_date come from Radicale there) and fills in genre_id
-via MusicBrainz/Last.fm for whichever ones don't have one yet, then exports
+via MusicBrainz for whichever ones don't have one yet, then exports
 data.json for the dashboard.
 
 Usage:
@@ -31,7 +31,10 @@ DB_PATH           = "music_stats.db"
 JSON_PATH         = "data.json"  # nombre que de verdad fetchea la web (antes "stats.json", nunca lo leía nadie)
 
 MUSICBRAINZ_UA    = "MusicCalendarExtractor/1.0 (your@email.com)"
-MB_RATE_LIMIT     = 1.1   # seconds between MusicBrainz requests
+# URL base de la API de MusicBrainz. Configurable para poder pasar por un
+# proxy común (caché + rate limit compartido entre scripts) sin tocar código.
+MUSICBRAINZ_API_URL = os.getenv("MUSICBRAINZ_API_URL", "https://musicbrainz.org/ws/2").rstrip("/")
+MB_RATE_LIMIT     = float(os.getenv("MB_RATE_LIMIT", "1.1"))  # seconds between MusicBrainz requests
 
 # Last.fm (fuente de listened_date vía scrobbles) nace en 2007 -- un álbum
 # lanzado antes de esa fecha no pudo tener un scrobble real cerca de su
@@ -49,12 +52,10 @@ LASTFM_LAUNCH_DATE = "2007-01-01"
 # cal_to_estadisticas.py.
 LASTFM_DB         = os.getenv("LASTFM_DB", "lastfm_stats.db")
 
-LASTFM_API_KEY    = os.getenv("LASTFM_API_KEY")
-
 # Tags that are release types or too generic to be useful as genres
 GENRE_BLACKLIST = {
     "album", "single", "ep", "live", "compilation", "soundtrack",
-    "electronic",  # too broad — Last.fm will give something more specific
+    "electronic",  # too broad — prefer a more specific tag
     "pop", "rock",  # only block if you prefer MB sub-genres; remove if you want these
 }
 
@@ -194,177 +195,122 @@ def _is_blacklisted(genre: Optional[str]) -> bool:
     return genre.lower().strip() in GENRE_BLACKLIST
 
 
-def _lastfm_get(params: dict) -> Optional[dict]:
-    """
-    Make a Last.fm API request.
-    IMPORTANT: Last.fm always returns HTTP 200, even for errors.
-    We must check for the 'error' key in the JSON body instead.
-    Returns the parsed JSON dict, or None if there was an API/network error.
-    """
-    base_params = {
-        "api_key": LASTFM_API_KEY,
-        "format":  "json",
-        "autocorrect": "1",   # string "1", not int, to be safe
-    }
-    base_params.update(params)
-    r = requests.get(
-        os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/"),
-        params=base_params,
-        timeout=15,
-    )
-    try:
-        data = r.json()
-    except Exception as e:
-        print(f"    ⚠ Last.fm JSON parse error: {e} — body: {r.text[:200]}")
-        return None
-    if not isinstance(data, dict):
-        print(f"    ⚠ Last.fm returned unexpected type {type(data)}: {str(data)[:200]}")
-        return None
-    if "error" in data:
-        code = data.get("error")
-        msg  = data.get("message", "")
-        print(f"    ⚠ Last.fm API error {code}: {msg}")
-        return None
-    return data
+# Fallos de red esperables (MusicBrainz devuelve 503 o corta la conexión
+# cuando va cargado). Se
+# reintentan y, si siguen, se cuentan en _red_fallos y se describen sin
+# copiar el texto de la excepción: ofelia-avisos marca ⚠️ cualquier línea
+# con «error», y estos fallos por álbum no lo son (el álbum se queda sin
+# género y se reintenta la semana siguiente). Al final, si TODAS las
+# búsquedas de un servicio fallaron, sí se imprime un ERROR.
+_RED_REINTENTOS = 2          # reintentos tras el primer intento
+_RED_ESPERA = 5.0            # segundos antes de cada reintento (x intento)
+_red_fallos = {"MusicBrainz": 0}
+_red_consultas = {"MusicBrainz": 0}
 
 
-def _normalize_tags(raw) -> list[str]:
-    """
-    Last.fm is inconsistent about tag shape depending on the number of results:
-      - 0 tags → {}  or  []  or absent key
-      - 1 tag  → {"name": "...", "url": "..."}   (dict, not list)
-                 OR just "string"                 (rare, seen with classical)
-      - N tags → [{"name": "...", ...}, ...]      (list of dicts)
-    Returns a flat list of tag name strings.
-    """
-    if not raw:
-        return []
-    if isinstance(raw, str):
-        return [raw]
-    if isinstance(raw, dict):
-        name = raw.get("name", "")
-        return [name] if name else []
-    # list — each item may itself be a dict or string
-    names = []
-    for item in raw:
-        if isinstance(item, str):
-            names.append(item)
-        elif isinstance(item, dict):
-            n = item.get("name", "")
-            if n:
-                names.append(n)
-    return names
-
-
-def _get_genre_lastfm(artist: str, album: str) -> Optional[str]:
-    """
-    Query Last.fm for genre tags, skipping blacklisted ones.
-    Strategy:
-      1. album.getInfo  → toptags of the specific album
-      2. artist.getTopTags → if album tags are all blacklisted or absent
-    Requires LASTFM_API_KEY to be set.
-    """
-    if not LASTFM_API_KEY or LASTFM_API_KEY == "TU_API_KEY_LASTFM":
-        return None
-
-    try:
-        # 1. Album tags
-        time.sleep(0.25)
-        data = _lastfm_get({"method": "album.getInfo", "artist": artist, "album": album})
-        if data:
-            album_obj = data.get("album")
-            if isinstance(album_obj, dict):
-                tags_obj = album_obj.get("tags")
-                if isinstance(tags_obj, dict):
-                    raw = tags_obj.get("tag", [])
-                elif isinstance(tags_obj, list):
-                    raw = tags_obj
-                else:
-                    raw = []
-                for name in _normalize_tags(raw):
-                    if name.strip() and not _is_blacklisted(name.strip()):
-                        return name.strip().title()
-
-        # 2. Artist top tags fallback
-        time.sleep(0.25)
-        data2 = _lastfm_get({"method": "artist.getTopTags", "artist": artist})
-        if data2:
-            toptags_obj = data2.get("toptags")
-            if isinstance(toptags_obj, dict):
-                raw2 = toptags_obj.get("tag", [])
-            elif isinstance(toptags_obj, list):
-                raw2 = toptags_obj
-            else:
-                raw2 = []
-            for name in _normalize_tags(raw2):
-                if name.strip() and not _is_blacklisted(name.strip()):
-                    return name.strip().title()
-
-    except Exception as e:
-        print(f"    ⚠ Last.fm error for {artist} / {album}: {e}")
-
+def _fallo_red(e: Exception) -> Optional[str]:
+    """Descripción corta (sin la palabra «error») si `e` es un fallo de red
+    pasajero; None si es otra cosa, que sí debe verse tal cual."""
+    if isinstance(e, requests.exceptions.Timeout):
+        return "sin respuesta (timeout)"
+    if isinstance(e, requests.exceptions.ConnectionError):
+        return "conexión cortada"
+    if isinstance(e, requests.exceptions.HTTPError) and e.response is not None \
+            and (e.response.status_code >= 500 or e.response.status_code == 429):
+        return f"HTTP {e.response.status_code}"
     return None
+
+
+def _get_con_reintentos(servicio: str, url: str, **kwargs) -> requests.Response:
+    """requests.get + raise_for_status, reintentando los fallos de red
+    pasajeros. Si se agotan los reintentos, relanza la última excepción."""
+    _red_consultas[servicio] += 1
+    for intento in range(_RED_REINTENTOS + 1):
+        try:
+            r = requests.get(url, **kwargs)
+            r.raise_for_status()
+            return r
+        except requests.exceptions.RequestException as e:
+            if _fallo_red(e) is None or intento == _RED_REINTENTOS:
+                raise
+            time.sleep(_RED_ESPERA * (intento + 1))
+
+
+def _mejor_tag(tags) -> Optional[str]:
+    """El tag con más votos que no esté en la lista negra, o None."""
+    for tag in sorted(tags or [], key=lambda t: t.get("count", 0), reverse=True):
+        candidate = (tag.get("name") or "").strip()
+        if not _is_blacklisted(candidate):
+            return candidate.title()
+    return None
+
+
+# Various Artists, [unknown], [anonymous], [traditional], [no artist]
+_MB_ARTISTAS_ESPECIALES = {
+    "89ad4ac3-39f7-470e-963a-56509c546377", "125ec42a-7229-4250-afc5-e057484327fe",
+    "f731ccc4-e22a-43af-a747-64213329e088", "9be7f096-97ec-4615-8957-8d40b5dcbc41",
+    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",
+}
+
+
+def _mb_get(path: str, params: dict) -> dict:
+    time.sleep(MB_RATE_LIMIT)
+    r = _get_con_reintentos(
+        "MusicBrainz", f"{MUSICBRAINZ_API_URL}/{path}",
+        params={**params, "fmt": "json"},
+        headers={"User-Agent": MUSICBRAINZ_UA}, timeout=15,
+    )
+    return r.json()
 
 
 def get_genre_from_musicbrainz(artist: str, album: str) -> Optional[str]:
     """
-    1. Query MusicBrainz for tags.
-    2. Skip blacklisted values.
-    3. If result is blacklisted (or absent), fall back to Last.fm.
+    Género desde MusicBrainz (Last.fm ya no da tags: su API solo sirve para
+    scrobbles):
+      1. tags del release-group del álbum;
+      2. si no hay ninguno útil, tags del artista (mismo artist-credit);
+      3. si tampoco, el primary-type del release-group si no está vetado.
     """
     key = (artist.lower(), album.lower())
     if key in _mb_cache:
         return _mb_cache[key]
 
-    time.sleep(MB_RATE_LIMIT)
-
-    genre = None
+    genre, source = None, "—"
     try:
-        headers = {"User-Agent": MUSICBRAINZ_UA}
-        r = requests.get(
-            "https://musicbrainz.org/ws/2/release-group",
-            params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 5},
-            headers=headers, timeout=15,
-        )
-        r.raise_for_status()
-        rgs = r.json().get("release-groups", [])
+        rgs = _mb_get("release-group", {
+            "query": f'release:"{album}" AND artist:"{artist}"', "limit": 5,
+        }).get("release-groups", [])
 
         if rgs:
-            rg_id = rgs[0].get("id")
-            time.sleep(MB_RATE_LIMIT)
-            r2 = requests.get(
-                f"https://musicbrainz.org/ws/2/release-group/{rg_id}",
-                params={"inc": "tags", "fmt": "json"},
-                headers=headers, timeout=15,
-            )
-            r2.raise_for_status()
-            rg_data = r2.json()
+            rg = rgs[0]
+            rg_data = _mb_get(f"release-group/{rg.get('id')}", {"inc": "tags"})
+            genre = _mejor_tag(rg_data.get("tags"))
+            if genre:
+                source = "MB álbum"
 
-            tags = rg_data.get("tags", [])
-            tags_sorted = sorted(tags, key=lambda t: t.get("count", 0), reverse=True)
-
-            # Pick first non-blacklisted tag
-            for tag in tags_sorted:
-                candidate = tag.get("name", "").strip()
-                if not _is_blacklisted(candidate):
-                    genre = candidate.title()
-                    break
-
-            # If no good tag, check primary-type (but skip release-type values)
             if not genre:
-                ptype = rgs[0].get("primary-type", "")
+                credits = rg.get("artist-credit") or []
+                artist_id = (credits[0].get("artist") or {}).get("id") if credits else None
+                # «Various Artists» (y demás special purpose artists) solo
+                # tiene tags tipo «special purpose artist»: no sirven.
+                if artist_id and artist_id not in _MB_ARTISTAS_ESPECIALES:
+                    genre = _mejor_tag(_mb_get(f"artist/{artist_id}", {"inc": "tags"}).get("tags"))
+                    if genre:
+                        source = "MB artista"
+
+            if not genre:
+                ptype = rg.get("primary-type", "")
                 if ptype and not _is_blacklisted(ptype):
-                    genre = ptype.title()
+                    genre, source = ptype.title(), "MB tipo"
 
     except Exception as e:
-        print(f"  ⚠ MusicBrainz error for {artist} / {album}: {e}")
+        motivo = _fallo_red(e)
+        if motivo:
+            _red_fallos["MusicBrainz"] += 1
+            print(f"  ⚠ MusicBrainz {motivo} para {artist} / {album}")
+        else:
+            print(f"  ⚠ MusicBrainz error for {artist} / {album}: {e}")
 
-    # Fallback to Last.fm if MB gave nothing useful
-    if not genre:
-        print(f"    ↳ MB gave no usable genre, trying Last.fm…")
-        genre = _get_genre_lastfm(artist, album)
-
-    source = "MB" if genre and not _is_blacklisted(genre) else "Last.fm" if genre else "—"
     print(f"    🎵 {artist} — {album}: {genre or '(sin género)'} [{source}]")
 
     _mb_cache[key] = genre
@@ -586,6 +532,16 @@ def main():
         stats["found"] += 1
 
     print(f"  Con género: {stats['found']}  |  Sin género: {stats['not_found']}")
+    for servicio in _red_fallos:
+        fallos, total = _red_fallos[servicio], _red_consultas[servicio]
+        if not fallos:
+            continue
+        print(f"  {servicio}: {fallos} búsqueda(s) sin respuesta tras reintentar "
+              f"(de {total} consultas); se reintentan la próxima semana")
+        # Si fallaron todas (y no son un par sueltas), el servicio está caído
+        # o inaccesible: eso sí debe avisar.
+        if fallos >= 3 and fallos >= total:
+            print(f"  ERROR: {servicio} no respondió en ninguna búsqueda")
 
     # JSON export for dashboard
     print(f"\n📤 Exporting {JSON_PATH}...")
