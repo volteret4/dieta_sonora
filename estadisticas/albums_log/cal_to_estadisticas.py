@@ -54,6 +54,7 @@ from xml.etree import ElementTree as ET
 import requests
 from dotenv import load_dotenv
 from icalendar import Calendar, vDatetime, vText
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 # ── Certifi opcional ──────────────────────────────────────────────────────────
 try:
@@ -81,7 +82,7 @@ LASTFM_DB  = os.getenv("LASTFM_DB",  os.path.join(_HERE, "lastfm_stats.db"))
 MUSIC_DB   = os.getenv("MUSIC_DB",   os.path.join(_HERE, "music_stats.db"))
 MB_EMAIL   = os.getenv("MB_EMAIL",   "user@example.com")
 
-MB_BASE       = "https://musicbrainz.org/ws/2/"
+MB_BASE       = MB_WS + "/"
 MB_UA         = f"SyncMusic/2.0 ({MB_EMAIL})"
 MB_RATE_LIMIT = 1.5
 # Un "no encontrado" cacheado en mb_cache se vuelve a preguntar pasado este

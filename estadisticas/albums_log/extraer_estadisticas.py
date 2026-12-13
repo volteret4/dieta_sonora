@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Optional
 from dotenv import load_dotenv
 import requests
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 load_dotenv()
 
@@ -322,7 +323,7 @@ def get_genre_from_musicbrainz(artist: str, album: str) -> Optional[str]:
     try:
         headers = {"User-Agent": MUSICBRAINZ_UA}
         r = requests.get(
-            "https://musicbrainz.org/ws/2/release-group",
+            MB_WS + "/release-group",
             params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 5},
             headers=headers, timeout=15,
         )
@@ -333,7 +334,7 @@ def get_genre_from_musicbrainz(artist: str, album: str) -> Optional[str]:
             rg_id = rgs[0].get("id")
             time.sleep(MB_RATE_LIMIT)
             r2 = requests.get(
-                f"https://musicbrainz.org/ws/2/release-group/{rg_id}",
+                f"{MB_WS}/release-group/{rg_id}",
                 params={"inc": "tags", "fmt": "json"},
                 headers=headers, timeout=15,
             )

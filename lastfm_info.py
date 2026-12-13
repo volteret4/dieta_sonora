@@ -21,10 +21,11 @@ import re
 import time
 
 import requests
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 LASTFM_URL = os.environ.get("LASTFM_API_URL", "http://192.168.1.133:8770/2.0/")
 
-MUSICBRAINZ_URL = "https://musicbrainz.org/ws/2"
+MUSICBRAINZ_URL = MB_WS
 
 CACHE_FILE = "lastfm_info_cache.json"  # se puede sobreescribir desde app.py
 CACHE_TTL = 7 * 24 * 3600  # 7 días — listeners/playcount cambian pero no hace falta tiempo real

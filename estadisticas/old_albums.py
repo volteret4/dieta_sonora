@@ -43,6 +43,7 @@ from xml.etree import ElementTree as ET
 import requests
 from sops_env import load_sops_env
 from icalendar import Calendar, Event, Todo, vDatetime, vDate, vText
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 # Intentar usar certifi para certificados actualizados.
 # Si no está instalado, requests usará los del sistema.
@@ -67,7 +68,7 @@ MUSIC_DB   = os.getenv("MUSIC_DB",   "music_stats.db")
 STORE_CSV  = os.getenv("STORE_CSV",  "albums.csv")
 MB_EMAIL   = os.getenv("MB_EMAIL",   "user@example.com")
 
-MB_BASE       = "https://musicbrainz.org/ws/2/"
+MB_BASE       = MB_WS + "/"
 MB_UA         = f"SyncCalendar/1.0 ({MB_EMAIL})"
 MB_RATE_LIMIT = 1.5   # segundos entre llamadas a MB (MusicBrainz: max 1 req/s)
 

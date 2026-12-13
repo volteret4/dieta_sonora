@@ -38,6 +38,7 @@ from xml.etree import ElementTree as ET
 import requests
 from sops_env import load_sops_env
 from icalendar import Calendar, Todo, vDatetime, vText
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 load_sops_env()
 
@@ -50,7 +51,7 @@ RADICALE_PW       = os.getenv("RADICALE_PW", "")
 RADICALE_CALENDAR = os.getenv("RADICALE_CALENDAR", "/")
 
 MB_EMAIL      = os.getenv("MB_EMAIL", "user@example.com")
-MB_BASE       = "https://musicbrainz.org/ws/2/"
+MB_BASE       = MB_WS + "/"
 MB_UA         = f"RepairDB/1.0 ({MB_EMAIL})"
 MB_RATE_LIMIT = 1.5
 

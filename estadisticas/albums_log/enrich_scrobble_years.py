@@ -31,6 +31,7 @@ from typing import Optional
 
 import requests
 from dotenv import load_dotenv
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(_HERE, ".env"))
@@ -102,7 +103,7 @@ def get_release_year_from_musicbrainz(artist: str, album: str) -> Optional[int]:
         time.sleep(MB_RATE_LIMIT)
         try:
             r = requests.get(
-                "https://musicbrainz.org/ws/2/release-group",
+                MB_WS + "/release-group",
                 params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 1},
                 headers={"User-Agent": MUSICBRAINZ_UA}, timeout=15,
             )
