@@ -52,7 +52,7 @@ from typing import Optional
 from xml.etree import ElementTree as ET
 
 import requests
-from dotenv import load_dotenv
+from sopsdotenv import load_sops_env
 from icalendar import Calendar, vDatetime, vText
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
@@ -65,8 +65,8 @@ except ImportError:
 
 # ── Cargar .env (busca hacia arriba desde el script) ─────────────────────────
 _HERE = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(_HERE, ".env"))
-load_dotenv(os.path.join(_HERE, "..", ".env"))  # también raíz del proyecto
+load_sops_env()
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  CONFIGURACIÓN
@@ -566,6 +566,8 @@ def _complete_partial_date(raw: str) -> str:
     if len(parts) == 1:
         return f"{parts[0]}-12-31"
     if len(parts) == 2:
+        if parts[1] == "ALL":
+            return f"{parts[0]}-12-31"
         try:
             year, month = int(parts[0]), int(parts[1])
             last_day = _cal.monthrange(year, month)[1]
