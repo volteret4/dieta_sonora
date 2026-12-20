@@ -360,7 +360,7 @@ def _mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
         time.sleep(MB_RATE_LIMIT - elapsed)
 
     try:
-        r = _mb_session.get(MB_BASE + endpoint, params={**params, "fmt": "json"}, timeout=60)
+        r = _mb_session.get(MB_BASE + endpoint, params={**params, "fmt": "json"}, timeout=600)
     except (requests.exceptions.ConnectionError,
             requests.exceptions.Timeout,
             requests.exceptions.SSLError,

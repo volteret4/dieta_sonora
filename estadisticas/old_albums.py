@@ -430,7 +430,7 @@ def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
         r = _mb_session.get(
             MB_BASE + endpoint,
             params=query_params,
-            timeout=60,
+            timeout=600,
         )
     except (requests.exceptions.ConnectionError,
             requests.exceptions.Timeout,

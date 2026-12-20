@@ -325,7 +325,7 @@ def get_genre_from_musicbrainz(artist: str, album: str) -> Optional[str]:
         r = requests.get(
             MB_WS + "/release-group",
             params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 5},
-            headers=headers, timeout=15,
+            headers=headers, timeout=600,
         )
         r.raise_for_status()
         rgs = r.json().get("release-groups", [])
@@ -336,7 +336,7 @@ def get_genre_from_musicbrainz(artist: str, album: str) -> Optional[str]:
             r2 = requests.get(
                 f"{MB_WS}/release-group/{rg_id}",
                 params={"inc": "tags", "fmt": "json"},
-                headers=headers, timeout=15,
+                headers=headers, timeout=600,
             )
             r2.raise_for_status()
             rg_data = r2.json()

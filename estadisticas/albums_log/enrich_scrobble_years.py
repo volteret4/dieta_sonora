@@ -105,7 +105,7 @@ def get_release_year_from_musicbrainz(artist: str, album: str) -> Optional[int]:
             r = requests.get(
                 MB_WS + "/release-group",
                 params={"query": f'release:"{album}" AND artist:"{artist}"', "fmt": "json", "limit": 1},
-                headers={"User-Agent": MUSICBRAINZ_UA}, timeout=15,
+                headers={"User-Agent": MUSICBRAINZ_UA}, timeout=600,
             )
             r.raise_for_status()
             break
