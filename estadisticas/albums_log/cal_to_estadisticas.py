@@ -52,7 +52,6 @@ from typing import Optional
 from xml.etree import ElementTree as ET
 
 import requests
-from sopsdotenv import load_sops_env
 from icalendar import Calendar, vDatetime, vText
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
@@ -65,7 +64,12 @@ except ImportError:
 
 # ── Cargar .env (busca hacia arriba desde el script) ─────────────────────────
 _HERE = os.path.dirname(os.path.abspath(__file__))
-load_sops_env()
+try:
+    # En Docker las vars ya llegan vía env_file (ni sopsdotenv ni sops están en la imagen)
+    from sopsdotenv import load_sops_env
+    load_sops_env()
+except (ImportError, FileNotFoundError):
+    pass
 
 
 # ─────────────────────────────────────────────────────────────────────────────
