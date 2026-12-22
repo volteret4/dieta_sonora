@@ -92,6 +92,7 @@ El `docker-compose.yml` trae su propia [Ofelia](https://github.com/mcuadros/ofel
 | `dieta-sonora-stats-daily` | `0 15 1 * * *` | `bash main.sh` |
 | `dieta-sonora-stats-genres` | `0 15 4 * * 0` | `python3 extraer_estadisticas.py` |
 | `dieta-sonora-stats-scrobble-years` | `0 45 1 * * *` | `python3 enrich_scrobble_years.py --limit 2000` |
+| `dieta-sonora-stats-escuchados` | `0 45 0 * * *` | `python3 calendario_escuchados.py` (calendario «Discos escuchados» de Radicale: cada disco, el día de su primera escucha) |
 
 Para cambiar una hora, edita su etiqueta `ofelia.job-exec.<trabajo>.schedule` en `docker-compose.yml` y vuelve a hacer `docker compose up -d`. Para lanzarlo a mano: `docker compose exec <servicio> <orden>`. Para no tener actualizaciones automáticas: `docker compose stop ofelia`.
 

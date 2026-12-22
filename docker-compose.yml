@@ -57,6 +57,8 @@ services:
       ofelia.job-exec.dieta-sonora-stats-genres.command: "nice -n 19 ionice -c 3 python3 extraer_estadisticas.py"
       ofelia.job-exec.dieta-sonora-stats-scrobble-years.schedule: "0 45 1 * * *"
       ofelia.job-exec.dieta-sonora-stats-scrobble-years.command: "nice -n 19 ionice -c 3 python3 enrich_scrobble_years.py --limit 2000"
+      ofelia.job-exec.dieta-sonora-stats-escuchados.schedule: "0 45 0 * * *"
+      ofelia.job-exec.dieta-sonora-stats-escuchados.command: "nice -n 19 ionice -c 3 python3 calendario_escuchados.py"
 
   # Ofelia lanza los trabajos programados de las etiquetas ofelia.job-exec.* de arriba
   # (los mismos horarios que en tumtumpa). Solo ve los contenedores de este repo.
