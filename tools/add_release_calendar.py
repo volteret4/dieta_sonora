@@ -28,7 +28,10 @@ try:
 except (ImportError, FileNotFoundError, RuntimeError):
     pass
 try:
-    from dotenv import load_dotenv
+    try:
+        from sopsdotenv import load_dotenv  # .env en claro o cifrado con sops
+    except ImportError:
+        from dotenv import load_dotenv
     load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 except ImportError:
     pass

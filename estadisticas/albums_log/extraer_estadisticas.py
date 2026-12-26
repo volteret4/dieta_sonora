@@ -19,8 +19,12 @@ import re
 import os
 from datetime import datetime
 from typing import Optional
-from dotenv import load_dotenv
+try:
+    from sopsdotenv import load_dotenv  # .env en claro o cifrado con sops
+except ImportError:
+    from dotenv import load_dotenv
 import requests
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 load_dotenv()
 
@@ -31,9 +35,6 @@ DB_PATH           = "music_stats.db"
 JSON_PATH         = "data.json"  # nombre que de verdad fetchea la web (antes "stats.json", nunca lo leía nadie)
 
 MUSICBRAINZ_UA    = "MusicCalendarExtractor/1.0 (your@email.com)"
-# URL base de la API de MusicBrainz. Configurable para poder pasar por un
-# proxy común (caché + rate limit compartido entre scripts) sin tocar código.
-MUSICBRAINZ_API_URL = os.getenv("MUSICBRAINZ_API_URL", "https://musicbrainz.org/ws/2").rstrip("/")
 MB_RATE_LIMIT     = float(os.getenv("MB_RATE_LIMIT", "1.1"))  # seconds between MusicBrainz requests
 
 # Last.fm (fuente de listened_date vía scrobbles) nace en 2007 -- un álbum
@@ -204,6 +205,7 @@ def _is_blacklisted(genre: Optional[str]) -> bool:
 # búsquedas de un servicio fallaron, sí se imprime un ERROR.
 _RED_REINTENTOS = 2          # reintentos tras el primer intento
 _RED_ESPERA = 5.0            # segundos antes de cada reintento (x intento)
+_RED_PRESUPUESTO = 120       # mb_proxy ya reintenta minutos: si se ha gastado más que esto, no se repite
 _red_fallos = {"MusicBrainz": 0}
 _red_consultas = {"MusicBrainz": 0}
 
@@ -225,13 +227,15 @@ def _get_con_reintentos(servicio: str, url: str, **kwargs) -> requests.Response:
     """requests.get + raise_for_status, reintentando los fallos de red
     pasajeros. Si se agotan los reintentos, relanza la última excepción."""
     _red_consultas[servicio] += 1
+    inicio = time.monotonic()
     for intento in range(_RED_REINTENTOS + 1):
         try:
             r = requests.get(url, **kwargs)
             r.raise_for_status()
             return r
         except requests.exceptions.RequestException as e:
-            if _fallo_red(e) is None or intento == _RED_REINTENTOS:
+            if (_fallo_red(e) is None or intento == _RED_REINTENTOS
+                    or time.monotonic() - inicio > _RED_PRESUPUESTO):
                 raise
             time.sleep(_RED_ESPERA * (intento + 1))
 
@@ -256,9 +260,9 @@ _MB_ARTISTAS_ESPECIALES = {
 def _mb_get(path: str, params: dict) -> dict:
     time.sleep(MB_RATE_LIMIT)
     r = _get_con_reintentos(
-        "MusicBrainz", f"{MUSICBRAINZ_API_URL}/{path}",
+        "MusicBrainz", f"{MB_WS}/{path}",
         params={**params, "fmt": "json"},
-        headers={"User-Agent": MUSICBRAINZ_UA}, timeout=15,
+        headers={"User-Agent": MUSICBRAINZ_UA}, timeout=600,  # puede esperar turno en la cola de mb_proxy
     )
     return r.json()
 

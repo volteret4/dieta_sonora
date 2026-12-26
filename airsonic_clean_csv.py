@@ -73,11 +73,19 @@ def generate_token(password, salt):
     return hashlib.md5(token_string.encode('utf-8')).hexdigest()
 
 
+# True tras el primer fallo de conexión: el resto del proceso ya no pregunta a
+# Airsonic (serían cientos de errores iguales, o de timeouts de 10 s).
+_airsonic_caido = False
+
+
 def search_album_in_airsonic(artist, album):
     """
     Busca un álbum específico en Airsonic usando la API search3.
-    Retorna True si se encuentra, False si no.
+    Retorna True si se encuentra, False si no (o si Airsonic no está disponible).
     """
+    global _airsonic_caido
+    if _airsonic_caido:
+        return False
     try:
         # Preparar parámetros base
         params = {
@@ -145,11 +153,18 @@ def search_album_in_airsonic(artist, album):
 
         return False
 
+    # Sin el texto de la excepción: el de requests lleva la URL completa, con
+    # la contraseña (p=...), y esta salida se manda a Telegram.
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        _airsonic_caido = True
+        print(f"⚠️  Error: Airsonic no disponible en {AIRSONIC_URL} ({type(e).__name__}), "
+              "se omite la comprobación de los álbumes que ya tienes", file=sys.stderr)
+        return False
     except requests.exceptions.RequestException as e:
-        print(f"Error de conexión al buscar {artist} - {album}: {e}", file=sys.stderr)
+        print(f"Error de conexión al buscar {artist} - {album}: {type(e).__name__}", file=sys.stderr)
         return False
     except Exception as e:
-        print(f"Error inesperado al buscar {artist} - {album}: {e}", file=sys.stderr)
+        print(f"Error inesperado al buscar {artist} - {album}: {type(e).__name__}", file=sys.stderr)
         return False
 
 

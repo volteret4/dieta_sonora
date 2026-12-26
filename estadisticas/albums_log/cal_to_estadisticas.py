@@ -52,8 +52,8 @@ from typing import Optional
 from xml.etree import ElementTree as ET
 
 import requests
-from dotenv import load_dotenv
 from icalendar import Calendar, vDatetime, vText
+MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 # ── Certifi opcional ──────────────────────────────────────────────────────────
 try:
@@ -64,8 +64,13 @@ except ImportError:
 
 # ── Cargar .env (busca hacia arriba desde el script) ─────────────────────────
 _HERE = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(_HERE, ".env"))
-load_dotenv(os.path.join(_HERE, "..", ".env"))  # también raíz del proyecto
+try:
+    # En Docker las vars ya llegan vía env_file (ni sopsdotenv ni sops están en la imagen)
+    from sopsdotenv import load_sops_env
+    load_sops_env()
+except (ImportError, FileNotFoundError):
+    pass
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  CONFIGURACIÓN
@@ -81,7 +86,7 @@ LASTFM_DB  = os.getenv("LASTFM_DB",  os.path.join(_HERE, "lastfm_stats.db"))
 MUSIC_DB   = os.getenv("MUSIC_DB",   os.path.join(_HERE, "music_stats.db"))
 MB_EMAIL   = os.getenv("MB_EMAIL",   "user@example.com")
 
-MB_BASE       = "https://musicbrainz.org/ws/2/"
+MB_BASE       = MB_WS + "/"
 MB_UA         = f"SyncMusic/2.0 ({MB_EMAIL})"
 MB_RATE_LIMIT = 1.5
 # Un "no encontrado" cacheado en mb_cache se vuelve a preguntar pasado este
@@ -407,7 +412,7 @@ def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
         r = _mb_session.get(
             MB_BASE + endpoint,
             params={**params, "fmt": "json"},
-            timeout=60,
+            timeout=600,
         )
     except (requests.exceptions.ConnectionError,
             requests.exceptions.Timeout,
@@ -565,6 +570,8 @@ def _complete_partial_date(raw: str) -> str:
     if len(parts) == 1:
         return f"{parts[0]}-12-31"
     if len(parts) == 2:
+        if parts[1] == "ALL":
+            return f"{parts[0]}-12-31"
         try:
             year, month = int(parts[0]), int(parts[1])
             last_day = _cal.monthrange(year, month)[1]

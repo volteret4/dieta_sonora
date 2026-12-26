@@ -25,6 +25,7 @@ import sqlite3
 import requests
 import sys
 import argparse
+import time
 from datetime import datetime, timedelta
 import os
 import sys
@@ -54,6 +55,10 @@ NAVIDROME_DB = os.getenv("NAVIDROME_DB",
                          "/home/pepe/contenedores/musica/navidrome/data/navidrome.db")
 NAVIDROME_USUARIOS = [u.strip() for u in
                       os.getenv("NAVIDROME_USUARIOS", "").split(",") if u.strip()]
+# Si el calendario no responde (Radicale se atasca minutos enteros cuando otro cliente
+# ocupa todas sus conexiones), segundos de espera antes de cada reintento
+CALENDARIO_ESPERAS = [int(s) for s in
+                      os.getenv("CALENDARIO_ESPERAS", "60,120,240").split(",") if s.strip()]
 # Las de cada destino (Radicale o Google) las pide calendario.py al abrirlo
 
 
@@ -289,6 +294,28 @@ def get_pending_tasks(tasks):
     return out
 
 
+def es_fallo_de_conexion(e):
+    """True si no hubo respuesta (timeout, conexión rechazada, DNS); una contraseña mala no."""
+    # Por nombre: caldav usa requests o niquests según la versión, con clases distintas
+    nombres = {c.__name__ for c in type(e).__mro__}
+    return bool(nombres & {"ConnectionError", "Timeout", "TimeoutError"})
+
+
+def abrir_tareas(backend):
+    """(lista de tareas, tareas pendientes) de un destino, reintentando si no responde."""
+    for espera in [*CALENDARIO_ESPERAS, None]:
+        try:
+            tasks = calendario.task_list(backend)
+            print("\n[3/4] Obteniendo tareas pendientes...")
+            return tasks, get_pending_tasks(tasks)
+        except Exception as e:
+            if espera is None or not es_fallo_de_conexion(e):
+                raise
+            # Sin el detalle: si el reintento va bien, tg_run no debe avisar
+            print(f"  · {backend} no responde; se reintenta en {espera} s", flush=True)
+            time.sleep(espera)
+
+
 def main():
     """
     Función principal
@@ -352,9 +379,7 @@ def main():
     for backend in calendario.backends():
         print(f"\n[2/4] Conectando a {backend}...")
         try:
-            tasks = calendario.task_list(backend)
-            print("\n[3/4] Obteniendo tareas pendientes...")
-            pending_tasks = get_pending_tasks(tasks)
+            tasks, pending_tasks = abrir_tareas(backend)
         except Exception as e:  # un destino caído no impide revisar el otro
             print(f"✗ Error con {backend}: {e}")
             failed = True
