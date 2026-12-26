@@ -23,14 +23,20 @@ HEADERS = {
     "Authorization": API_KEY
 }
 
-# Las llamadas a Orpheus reintentan los 429: ver orpheus_api.py.
+# Las llamadas a Orpheus reintentan los 429 y 5xx: ver orpheus_api.py.
 
 
 def obtener_keys():
     try:
         r = orpheus_get({"action": "index"})
         if r.status_code != 200:
-            print(f" Error {r.status_code}: Credenciales inválidas o baneo temporal.")
+            if r.status_code == 429:
+                motivo = "límite de peticiones de Orpheus"
+            elif r.status_code >= 500:
+                motivo = "fallo del servidor de Orpheus"
+            else:
+                motivo = "credenciales inválidas o baneo temporal"
+            print(f" Error {r.status_code}: {motivo}.")
             return None, None
         data = r.json()
         if data.get("status") != "success":
