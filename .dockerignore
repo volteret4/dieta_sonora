@@ -3,3 +3,5 @@ __pycache__
 *.pyc
 .old
 estadisticas
+# solo fuera de Docker (necesita sops); dentro se usa python-dotenv
+tools/sopsdotenv.py

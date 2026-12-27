@@ -15,7 +15,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VENV_PYTHON="$HOME/Scripts/python_venv/bin/python3"
+VENV_PYTHON="$HOME/.local/share/venvs/dieta_sonora/bin/python3"
 if [ -x "$VENV_PYTHON" ]; then
     PYTHON="$VENV_PYTHON"
 else
