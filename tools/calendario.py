@@ -48,6 +48,18 @@ def _name(cal):
         return getattr(cal, "name", "") or ""
 
 
+def _slug(url):
+    """Último tramo de una URL: el identificador de la colección, que no cambia al renombrar el calendario."""
+    return str(url).rstrip("/").rsplit("/", 1)[-1]
+
+
+def _buscar(calendars, name):
+    """El calendario con ese nombre visible exacto o, si no, con ese identificador (sin subcadenas:
+    «discos» no debe coger «discos_pendientes»)."""
+    return (next((c for c in calendars if _name(c) == name), None)
+            or next((c for c in calendars if _slug(c.url) == name), None))
+
+
 def as_date(value):
     return value.date() if isinstance(value, datetime) else value
 
@@ -55,13 +67,13 @@ def as_date(value):
 # ── Radicale (CalDAV) ────────────────────────────────────────────────────────
 
 class RadicaleCalendar:
-    """Eventos de día completo en un calendario CalDAV, buscado por nombre."""
+    """Eventos de día completo en un calendario CalDAV, buscado por nombre o identificador."""
     label = "Radicale"
 
     def __init__(self, url, username, password, name, create=True):
         from caldav import DAVClient
         principal = DAVClient(url, username=username, password=password).principal()
-        self.calendar = next((c for c in principal.calendars() if _name(c) == name), None)
+        self.calendar = _buscar(principal.calendars(), name)
         if self.calendar is None:
             if not create:
                 raise RuntimeError(f"Radicale: no existe el calendario «{name}»")
@@ -103,16 +115,10 @@ class RadicaleTasks:
     def __init__(self, url, username, password, name):
         from caldav import DAVClient
         calendars = DAVClient(url=url, username=username, password=password).principal().calendars()
-        # Primero el nombre visible exacto; si no, el último tramo de la URL (sin subcadenas:
-        # «discos» no debe coger «discos_pendientes»)
-        slug = lambda c: str(c.url).rstrip("/").rsplit("/", 1)[-1]
-        self.calendar = (next((c for c in calendars if _name(c) == name), None)
-                         or next((c for c in calendars if slug(c) == name), None))
+        # Si no está, vale la colección a la que apunte RADICALE_URL
+        self.calendar = _buscar(calendars, name) or next((c for c in calendars if _slug(c.url) == _slug(url)), None)
         if self.calendar is None:
-            if not calendars:
-                raise RuntimeError("Radicale: no hay calendarios")
-            self.calendar = calendars[0]
-            print(f"⚠ Calendario '{name}' no encontrado, usando: {_name(self.calendar) or 'el primero'}")
+            raise RuntimeError(f"Radicale: no existe la lista «{name}» (hay: {', '.join(map(_name, calendars))})")
 
     def pending(self):
         """[(resumen, tarea)] de las tareas sin completar."""
