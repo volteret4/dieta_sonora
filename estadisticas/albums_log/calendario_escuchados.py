@@ -32,6 +32,8 @@ from zoneinfo import ZoneInfo
 import requests
 from icalendar import Calendar, Event
 
+from lastfm_db import abrir_copia
+
 AQUI = os.path.dirname(os.path.abspath(__file__))
 LASTFM_DB = os.getenv("LASTFM_DB", os.path.join(AQUI, "lastfm_stats.db"))
 MUSIC_DB = os.getenv("MUSIC_DB", os.path.join(AQUI, "music_stats.db"))
@@ -83,8 +85,7 @@ def primera_escucha(plays):
 
 
 def cargar_escuchas(ruta):
-    # immutable: la base está en WAL y el volumen montado en solo lectura
-    con = sqlite3.connect(f"file:{ruta}?mode=ro&immutable=1", uri=True)
+    con = abrir_copia(ruta)
     try:
         return con.execute(
             """SELECT s.ts, s.track, ar.name, al.name
