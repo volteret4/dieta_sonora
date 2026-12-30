@@ -3,6 +3,8 @@
 Parte de [tumtumpa](https://github.com/volteret4/tumtumpa-web). Dos herramientas sobre los
 discos nuevos de los artistas que sigues:
 
+**[Instalación](#instalación)** · **[Uso](#uso)** · [Documentación](https://volteret4.github.io/docs/proyectos/dieta_sonora/)
+
 - **Lanzamientos**: una web con los discos pendientes de conseguir (desde tu calendario CalDAV),
   con reproductores de YouTube y Bandcamp, descarga por qBittorrent y aviso a Airsonic/Navidrome.
 - **Estadísticas**: cuánto tarda cada disco desde que sale hasta que lo consigues y lo escuchas.
@@ -31,6 +33,15 @@ de tumtumpa. Las rutas de tu NAS se montan como volúmenes en `/music/...`; ning
 este repo apunta a una instalación concreta.
 
 Tarea diaria: `docker exec dieta-sonora bash main.sh`.
+
+## Uso
+
+- **Versión pública:** <https://volteret4.github.io/tumtumpa-web/dieta-sonora/>, con los discos de tu cuenta de Muspy guardados en tu navegador.
+- **En tu servidor:** la web de lanzamientos está en el puerto 5010 y las estadísticas, en el 8768. Se actualizan cada noche; para hacerlo ahora:
+
+```bash
+docker compose exec dieta-sonora bash main.sh
+```
 
 ## Discos al calendario
 
@@ -68,10 +79,10 @@ Lánzalos a diario con cron, o el segundo desde el botón de la web.
 
 Los JSON de credenciales y el token no van a git (`.gitignore` ignora `*.json`).
 
-## Instalación con Docker Compose
+### Con Docker Compose
 
 ```bash
-cp .env.example .env
+git clone https://github.com/volteret4/dieta_sonora.git && cd dieta_sonora && cp .env.example .env
 ```
 
 Rellena `.env` (credenciales y carpetas de tu equipo) y arranca:
@@ -79,6 +90,8 @@ Rellena `.env` (credenciales y carpetas de tu equipo) y arranca:
 ```bash
 docker compose up -d --build
 ```
+
+Se abre en <http://localhost:5010>.
 
 Los datos que genera (bases, cachés) se quedan en esta misma carpeta, fuera de git.
 
