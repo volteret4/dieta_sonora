@@ -25,6 +25,7 @@ except ImportError:
     from dotenv import load_dotenv
 import requests
 
+import base_propia
 from lastfm_db import abrir_copia
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
@@ -527,7 +528,11 @@ def main():
 
     stats = {"found": 0, "not_found": 0}
     for album_id, artist_id, artist, album in rows:
-        genre = get_genre_from_musicbrainz(artist, album)
+        # Las bases propias, antes que MusicBrainz
+        genre = next((g.title() for g in base_propia.disco(artist, album).get("generos", [])
+                      if not _is_blacklisted(g)), None)
+        if not genre:
+            genre = get_genre_from_musicbrainz(artist, base_propia.limpio(artist, album))
         if not genre:
             stats["not_found"] += 1
             continue

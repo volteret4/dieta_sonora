@@ -31,6 +31,7 @@ from typing import Optional
 
 import requests
 
+import base_propia
 from lastfm_db import abrir_copia
 try:
     from sopsdotenv import load_dotenv  # .env en claro o cifrado con sops
@@ -159,6 +160,33 @@ def popular_scrobbled_albums(lastfm_conn: sqlite3.Connection) -> list[tuple[int,
     return rows
 
 
+def rellenar_con_bases_propias(conn: sqlite3.Connection, candidatos: list) -> None:
+    """Año de todos los álbumes que ya saben las bases propias: los nuevos, los que MusicBrainz no
+    encontró (NULL) y los que trajo con el año de una reedición (el propio es anterior)."""
+    guardados = dict(conn.execute("SELECT lastfm_album_id, release_year FROM scrobble_album_years"))
+    nuevos = rellenos = corregidos = 0
+    for album_id, artist, album, _ in candidatos:
+        d = base_propia.disco(artist, album)
+        if base_propia.fallos >= 3:
+            break
+        anio, previo = d.get("year"), guardados.get(album_id)
+        if not anio or anio == previo:
+            continue
+        if previo:
+            # lastfm_explorer también salió de búsquedas automáticas: no sirve para corregir
+            if (anio > previo or d.get("aproximada") or d.get("ambiguo") or d.get("fuente_fecha") == "lastfm_explorer"):
+                continue
+            corregidos += 1
+        elif album_id in guardados:
+            rellenos += 1
+        else:
+            nuevos += 1
+        conn.execute("INSERT OR REPLACE INTO scrobble_album_years (lastfm_album_id, artist, album, release_year, fetched_at) "
+                     "VALUES (?,?,?,?,?)", (album_id, artist, album, anio, _now()))
+    conn.commit()
+    print(f"🗄️  Bases propias: {nuevos} nuevos, {rellenos} que MusicBrainz no encontró, {corregidos} corregidos")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--limit", type=int, default=2000,
@@ -173,11 +201,13 @@ def main():
     music_conn = sqlite3.connect(DB_PATH)
     init_db(music_conn)
 
+    candidates = popular_scrobbled_albums(lastfm_conn)
+    rellenar_con_bases_propias(music_conn, candidates)
+
     already_cached = {
         row[0] for row in music_conn.execute("SELECT lastfm_album_id FROM scrobble_album_years")
     }
 
-    candidates = popular_scrobbled_albums(lastfm_conn)
     pending = [c for c in candidates if c[0] not in already_cached]
     print(f"📀 {len(candidates)} álbumes con scrobble, {len(already_cached)} ya en caché, "
           f"{len(pending)} pendientes -- procesando hasta {args.limit}")
@@ -190,7 +220,7 @@ def main():
         # ejecución (a diferencia de "MusicBrainz respondió pero sin dato
         # usable", que sí se cachea como release_year=NULL más abajo).
         try:
-            year = get_release_year_from_musicbrainz(artist, album)
+            year = get_release_year_from_musicbrainz(artist, base_propia.limpio(artist, album))
         except FalloTransitorio as e:
             transitorios.append((artist, album, str(e)))
             errors += 1

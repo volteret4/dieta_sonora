@@ -54,6 +54,7 @@ from xml.etree import ElementTree as ET
 import requests
 from icalendar import Calendar, vDatetime, vText
 
+import base_propia
 from lastfm_db import abrir_copia
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
@@ -368,6 +369,10 @@ _mb_errors: int = 0
 # pasada: cada consulta fallida cuesta ~2,5 min de reintentos. Lo que no se
 # consulta no se cachea y se reintenta en la próxima ejecución.
 MB_CORTE = 3
+# Tope de tiempo preguntando a MusicBrainz por ejecución: mb_proxy ya reintenta por su cuenta, y sin tope
+# el trabajo del 2026-12-28 estuvo 42 h esperando.
+MB_PRESUPUESTO = 30 * 60
+_mb_inicio: Optional[float] = None
 _mb_ok: int = 0              # consultas que respondieron
 _mb_fallos_seguidos: int = 0
 _mb_caido: bool = False
@@ -398,14 +403,20 @@ def _mb_fallo(detalle: str) -> None:
 
 
 def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
-    global _mb_last_call, _mb_session, _mb_errors, _mb_ok, _mb_fallos_seguidos, _mb_omitidas
+    global _mb_last_call, _mb_session, _mb_errors, _mb_ok, _mb_fallos_seguidos, _mb_omitidas, _mb_inicio, _mb_caido
+
+    if _mb_inicio is None:
+        _mb_inicio = time.monotonic()
+    elif not _mb_caido and time.monotonic() - _mb_inicio > MB_PRESUPUESTO:
+        _mb_caido = True
+        print(f"    ↻ MB: agotados los {MB_PRESUPUESTO // 60} min de esta ejecución; el resto, en la próxima")
 
     if _mb_caido:
         _mb_omitidas += 1
         _mb_errors += 1   # para que main() no cachee el "no encontrado"
         return None
 
-    MAX_RETRIES = 5
+    MAX_RETRIES = 2   # solo si no se llega al proxy; los 5xx ya los ha reintentado él
     elapsed = time.time() - _mb_last_call
     if elapsed < MB_RATE_LIMIT:
         time.sleep(MB_RATE_LIMIT - elapsed)
@@ -451,22 +462,9 @@ def mb_get(endpoint: str, params: dict, _attempt: int = 0) -> Optional[dict]:
         return None
     if r.status_code == 404:
         return None
-    if r.status_code in (429, 503):
-        wait = max(int(r.headers.get("Retry-After", 10 * (2 ** _attempt))), 10)
-        if _attempt >= MAX_RETRIES:
-            _mb_fallo(f"HTTP {r.status_code} tras {MAX_RETRIES} reintentos")
-            return None
-        print(f"\n    MB: rate-limit {r.status_code}, esperando {wait}s...", end="", flush=True)
-        time.sleep(wait)
-        return mb_get(endpoint, params, _attempt=_attempt + 1)
-    if r.status_code in (500, 502, 504):
-        wait = 5 * (2 ** _attempt)
-        if _attempt >= MAX_RETRIES:
-            _mb_fallo(f"HTTP {r.status_code} tras {MAX_RETRIES} reintentos")
-            return None
-        print(f"\n    MB: HTTP {r.status_code}, reintento {_attempt+1} en {wait}s...", end="", flush=True)
-        time.sleep(wait)
-        return mb_get(endpoint, params, _attempt=_attempt + 1)
+    if r.status_code in (429, 500, 502, 503, 504):
+        _mb_fallo(f"HTTP {r.status_code}")
+        return None
 
     r.raise_for_status()
     _mb_ok += 1
@@ -581,6 +579,14 @@ def _complete_partial_date(raw: str) -> str:
         except ValueError:
             return raw
     return raw
+
+
+def fecha_propia(artist: str, album: str, listened_date: Optional[str]) -> Optional[str]:
+    """Fecha según las bases propias. Si sale posterior a la escucha (solo se sabe el año, o es la
+    de una reedición) se descarta: upsert_album borraría la escucha, que es el dato seguro."""
+    raw = base_propia.disco(artist, album).get("fecha")
+    fecha = _complete_partial_date(raw) if raw else None
+    return None if fecha and listened_date and fecha > listened_date else fecha
 
 
 def get_release_date_from_mb(artist: str, album: str) -> Optional[str]:
@@ -993,19 +999,33 @@ def main():
             if release_date:
                 print(f"    ℹ️ Fecha recuperada de music_stats.db: {release_date}")
 
+        # Las bases propias, antes que Internet
+        if release_date is None:
+            release_date = fecha_propia(artist, album, listened_date)
+            if release_date:
+                print(f"    🗄️ Fecha en las bases propias: {release_date}")
+
         # Si sigue siendo None, buscamos fuera
         if release_date is None:
             hit, release_date = mb_cache_get(music_conn, "release_date", artist, album)
             if not hit:
                 print(f"\n  🎸 {artist} — {album}  (sin VEVENT ni registro previo, buscando en MusicBrainz...)")
                 errors_before = _mb_errors
-                release_date = get_release_date_from_mb(artist, album)
+                release_date = get_release_date_from_mb(artist, base_propia.limpio(artist, album))
                 if _mb_errors == errors_before and not args.dry_run:
                     mb_cache_put(music_conn, "release_date", artist, album, release_date)
             if release_date:
                 print(f"    📅 MusicBrainz: lanzamiento el {release_date}")
             elif args.auto:
-                print(f"    ❓ No encontrado en MusicBrainz — omitido (--auto)")
+                # Sin fecha de lanzamiento, pero si está escuchado cuenta igual.
+                if listened_date:
+                    print(f"    ❓ Sin fecha de lanzamiento — se guarda la escucha ({listened_date})")
+                    if not args.dry_run:
+                        upsert_album(music_conn, artist, album, None, listened_date)
+                        music_conn.commit()
+                    stats["db_updated"] += 1
+                else:
+                    print(f"    ❓ Sin fecha de lanzamiento — omitido (--auto)")
                 continue
             else:
                 print(f"    ❓ No encontrado en MusicBrainz")
@@ -1038,8 +1058,11 @@ def main():
 
         hit, tracks = mb_cache_get(music_conn, "tracklist", artist, album)
         if not hit:
+            tracks = [_normalize(t) for t in base_propia.disco(artist, album).get("temas", [])]
+            hit = bool(tracks)
+        if not hit:
             errors_before = _mb_errors
-            tracks = get_tracklist(artist, album)
+            tracks = get_tracklist(artist, base_propia.limpio(artist, album))
             if _mb_errors == errors_before and not args.dry_run:
                 mb_cache_put(music_conn, "tracklist", artist, album, tracks)
         if not tracks:
