@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import requests
+
+from lastfm_db import abrir_copia
 try:
     from sopsdotenv import load_dotenv  # .env en claro o cifrado con sops
 except ImportError:
@@ -167,10 +169,7 @@ def main():
         print(f"⚠️  Last.fm DB no encontrada en {LASTFM_DB!r} -- nada que hacer")
         return
 
-    # mode=ro no basta -- lastfm_stats.db suele estar en WAL (ver
-    # cal_to_estadisticas.py), immutable=1 evita que un lector intente
-    # tocar el -shm en un volumen de solo lectura.
-    lastfm_conn = sqlite3.connect(f"file:{LASTFM_DB}?mode=ro&immutable=1", uri=True)
+    lastfm_conn = abrir_copia(LASTFM_DB)
     music_conn = sqlite3.connect(DB_PATH)
     init_db(music_conn)
 

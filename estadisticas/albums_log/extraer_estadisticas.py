@@ -24,6 +24,8 @@ try:
 except ImportError:
     from dotenv import load_dotenv
 import requests
+
+from lastfm_db import abrir_copia
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 load_dotenv()
@@ -365,7 +367,7 @@ def compute_monthly_old_vs_new(lastfm_db_path: str, music_conn: sqlite3.Connecti
     if not years:
         return []
 
-    lastfm_conn = sqlite3.connect(f"file:{lastfm_db_path}?mode=ro&immutable=1", uri=True)
+    lastfm_conn = abrir_copia(lastfm_db_path)
     try:
         scrobbles = lastfm_conn.execute(
             "SELECT album_id, ts_iso FROM scrobbles WHERE album_id IS NOT NULL"

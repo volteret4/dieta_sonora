@@ -53,6 +53,8 @@ from xml.etree import ElementTree as ET
 
 import requests
 from icalendar import Calendar, vDatetime, vText
+
+from lastfm_db import abrir_copia
 MB_WS = os.environ.get("MB_BASE_URL", "http://127.0.0.1:8800/ws/2")  # mb_proxy (~/gits/pollo/mb_proxy)
 
 # ── Certifi opcional ──────────────────────────────────────────────────────────
@@ -961,14 +963,9 @@ def main():
              "no_listen": 0, "db_updated": 0}
     lastfm_conn: Optional[sqlite3.Connection] = None
     if os.path.exists(LASTFM_DB):
-        # Solo lectura: lastfm_data se monta :ro en este servicio (lo rellena
-        # scrobbles a diario). mode=ro no basta -- la DB suele estar en
-        # journal_mode=WAL (la pone el escritor), y hasta un lector necesita
-        # abrir/crear el -shm junto a la DB para eso, lo que revienta con
-        # "unable to open database file" en un volumen de solo lectura.
-        # immutable=1 le dice a SQLite que confíe en que el archivo no
-        # cambiará durante la conexión y se salte esa comprobación.
-        lastfm_conn = sqlite3.connect(f"file:{LASTFM_DB}?mode=ro&immutable=1", uri=True)
+        # Copia en memoria: este bucle puede durar horas (MusicBrainz) y
+        # scrobbles puede escribir en la base mientras tanto (ver lastfm_db.py).
+        lastfm_conn = abrir_copia(LASTFM_DB)
         print(f"\n💾 Last.fm DB: {LASTFM_DB}")
     else:
         print(f"\n⚠️  Last.fm DB no encontrada en {LASTFM_DB!r} — se omitirá fecha de escucha")
